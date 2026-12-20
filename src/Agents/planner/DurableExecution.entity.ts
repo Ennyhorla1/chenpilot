@@ -81,6 +81,12 @@ export class DurableExecution {
   @Column({ type: "timestamp", nullable: true })
   expiresAt?: Date;
 
+  @Column({ type: "varchar", nullable: true })
+  planDigest?: string;
+
+  @Column({ type: "timestamp", nullable: true })
+  quoteExpiresAt?: Date;
+
   @Column({ type: "integer", default: 1 })
   currentStepNumber!: number;
 
