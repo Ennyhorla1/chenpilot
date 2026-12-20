@@ -254,6 +254,25 @@ export interface StateTransitionHistory {
 }
 
 // ============================================================================
+// Instance Persistence
+// ============================================================================
+
+/**
+ * Durable storage for state machine instances. `StateMachineInstance` is a
+ * plain, JSON-serializable object (no functions), so any implementation only
+ * needs to round-trip it faithfully. Used so a high-risk workflow left
+ * `awaiting_confirmation` can recover its exact pending confirmation after a
+ * bot process restart, instead of the confirmation silently vanishing with
+ * the in-memory instance map.
+ */
+export interface StateMachineInstanceStore {
+  save(instance: StateMachineInstance): Promise<void>;
+  load(instanceId: string): Promise<StateMachineInstance | undefined>;
+  loadAll(): Promise<StateMachineInstance[]>;
+  delete(instanceId: string): Promise<void>;
+}
+
+// ============================================================================
 // Input Types
 // ============================================================================
 

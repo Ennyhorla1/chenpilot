@@ -78,6 +78,16 @@ Good starter categories:
 
 Browse all [good first issues](https://github.com/gear5labs/chenpilot/issues?q=label%3A%22good+first+issue%22) for a starting point.
 
+#### Issue and PR labels
+
+The canonical label taxonomy lives in [`.github/labels.json`](.github/labels.json), validated by `scripts/repo/check-label-taxonomy.mjs` (run via `node --test tests/repo/label-taxonomy.test.mjs`, included in `npm run test:repo`):
+
+- **`area:*`** — which subsystem an issue/PR touches (`area:bot`, `area:sdk`, `area:contracts`, `area:docs`, `area:ci`).
+- **`risk:*`** — how dangerous the change is to get wrong (`risk:low`, `risk:medium`, `risk:high`; `risk:high` for anything touching money movement, signing, or security-sensitive code).
+- **`release-blocker`** — must be resolved before the next release ships.
+
+Apply a `risk:*` label and the relevant `area:*` label(s) when triaging a new issue; add `release-blocker` only when it genuinely must block the next release, not as a general priority marker.
+
 #### What reviewers look for
 
 - **Conventional commit format** — `feat:`, `fix:`, `docs:`, `test:`, `refactor:`
