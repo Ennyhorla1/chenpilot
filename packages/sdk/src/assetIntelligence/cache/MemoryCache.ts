@@ -4,6 +4,7 @@
  */
 
 export interface CacheEntry {
+  observationVersion?: number;
   data: any;
   timestamp: number;
   ttl: number;
@@ -58,7 +59,7 @@ export class MemoryCache {
     const entry: CacheEntry = {
       data,
       timestamp: Date.now(),
-      ttl: ttl || this.defaultTTL,
+      ttl: ttl ?? this.defaultTTL,
       hits: 0,
     };
 

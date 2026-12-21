@@ -4,20 +4,8 @@
  */
 
 import { CacheEntry, CacheStats } from './MemoryCache';
-
-// Node.js filesystem and path modules
-declare const fs: {
-  existsSync: (path: string) => boolean;
-  mkdirSync: (path: string, options: { recursive: boolean }) => void;
-  readFileSync: (path: string, encoding: string) => string;
-  writeFileSync: (path: string, data: string, encoding: string) => void;
-  unlinkSync: (path: string) => void;
-  readdirSync: (path: string) => string[];
-};
-
-declare const path: {
-  join: (...parts: string[]) => string;
-};
+import * as fs from 'fs';
+import * as path from 'path';
 
 export class PersistentCache {
   private cacheDir: string;
@@ -49,6 +37,11 @@ export class PersistentCache {
 
       const data = fs.readFileSync(filePath, 'utf8');
       const entry: CacheEntry = JSON.parse(data);
+      const storedKey = (entry as CacheEntry & { key?: string }).key;
+      if (storedKey !== undefined && storedKey !== key) {
+        this.stats.misses++;
+        return null;
+      }
 
       if (this.isExpired(entry)) {
         fs.unlinkSync(filePath);
@@ -71,11 +64,17 @@ export class PersistentCache {
   async set(key: string, entry: CacheEntry): Promise<void> {
     try {
       const filePath = this.getFilePath(key);
-      const data = JSON.stringify(entry);
+      if (fs.existsSync(filePath)) {
+        const stored = JSON.parse(fs.readFileSync(filePath, 'utf8')) as CacheEntry;
+        const storedVersion = stored.observationVersion ?? stored.data?.lastUpdated;
+        const incomingVersion = entry.observationVersion ?? entry.data?.lastUpdated;
+        if (typeof storedVersion === 'number' && typeof incomingVersion === 'number' && incomingVersion < storedVersion) return;
+      }
+      const data = JSON.stringify({ ...entry, key });
       fs.writeFileSync(filePath, data, 'utf8');
       this.updateSize();
     } catch (error) {
-      console.error('Failed to write to persistent cache:', error);
+      throw error;
     }
   }
 
@@ -90,8 +89,22 @@ export class PersistentCache {
         this.updateSize();
       }
     } catch (error) {
-      console.error('Failed to delete from persistent cache:', error);
+      throw error;
     }
+  }
+
+  /** Enumerate original keys, never interpreting filenames as keys or patterns. */
+  async keys(): Promise<string[]> {
+    const keys: string[] = [];
+    for (const file of fs.readdirSync(this.cacheDir)) {
+      if (!file.endsWith('.json')) continue;
+      const entry = JSON.parse(fs.readFileSync(path.join(this.cacheDir, file), 'utf8'));
+      if (typeof entry.key !== 'string' || this.getFilePath(entry.key) !== path.join(this.cacheDir, file)) {
+        throw new Error('Persistent cache entry has no verifiable key; clear legacy cache explicitly');
+      }
+      keys.push(entry.key);
+    }
+    return keys;
   }
 
   /**

@@ -121,6 +121,7 @@ export interface CompatibilityMap {
 }
 
 export interface CompatibilityResult {
+  featureSupport?: Record<string, 'supported' | 'unsupported' | 'unknown'>;
   compatible: boolean;
   reasons: string[];
   warnings: string[];
@@ -128,9 +129,16 @@ export interface CompatibilityResult {
 }
 
 export interface CompatibilityContext {
+  /** Feature declarations for this context's network; absent fields are unknown. */
+  networkMetadata?: NetworkMetadata;
   network: Network;
   operation?: Operation;
   version?: string;
+}
+
+export interface NetworkMetadata {
+  network: Network;
+  features: Record<string, boolean>;
 }
 
 export type Operation = 
@@ -188,6 +196,7 @@ export interface CacheConfig {
     timeoutMs?: number;
     fetcher?: typeof fetch;
     provider?: {
+      keys?: () => Promise<string[]>;
       get(key: string): Promise<unknown | null>;
       set(key: string, entry: any, ttl?: number): Promise<void>;
       delete(key: string): Promise<void>;
@@ -195,6 +204,7 @@ export interface CacheConfig {
       size?: () => number | Promise<number>;
     };
     client?: {
+      keys?: () => Promise<string[]>;
       get(key: string): Promise<unknown | null>;
       set(key: string, entry: any, ttl?: number): Promise<void>;
       delete(key: string): Promise<void>;

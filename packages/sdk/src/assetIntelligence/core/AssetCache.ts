@@ -11,7 +11,10 @@ import { validateCacheConfig, RemoteCacheProtocol } from '../cache/CacheConfigVa
 import { Asset, AssetData } from './types';
 
 export interface RemoteCacheProvider {
+  /** Enumerate all keys in this provider's cache namespace. */
+  keys?: () => Promise<string[]>;
   get(key: string): Promise<unknown | null>;
+  /** Shared providers must atomically reject entries older than stored observationVersion. */
   set(key: string, entry: CacheEntry, ttl?: number): Promise<void>;
   delete(key: string): Promise<void>;
   clear(): Promise<void>;
@@ -42,6 +45,7 @@ export interface CacheConfig {
 }
 
 export interface CacheEntry {
+  observationVersion?: number;
   data: AssetData;
   timestamp: number;
   ttl: number;
@@ -66,6 +70,23 @@ export class AssetCache {
   private remoteSize = 0;
   private remoteKeys = new Set<string>();
   private remoteProvider: RemoteCacheProvider | null;
+  private operations = new Map<string, Promise<unknown>>();
+  private observations = new Map<string, number>();
+
+  private async ordered<T>(key: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.operations.get(key) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(operation);
+    this.operations.set(key, next);
+    try {
+      return await next;
+    } finally {
+      if (this.operations.get(key) === next) this.operations.delete(key);
+    }
+  }
+
+  private copy<T>(value: T): T {
+    return structuredClone(value);
+  }
 
   constructor(config: CacheConfig) {
     validateCacheConfig(config);
@@ -86,14 +107,18 @@ export class AssetCache {
    */
   async get(asset: Asset, dataType: 'general' | 'metadata' | 'price' | 'trust' | 'compatibility'): Promise<AssetData | null> {
     const key = this.getCacheKey(asset, dataType);
+    return this.ordered(key, () => this.read(key));
+  }
+
+  private async read(key: string): Promise<AssetData | null> {
 
     // L1: Memory cache
     // MemoryCache wraps the entry we give it in its own entry, so the
     // AssetData sits one level further down in `.data`.
     const memoryEntry = this.memoryCache.get(key);
-    if (memoryEntry && !this.isExpired(memoryEntry)) {
+    if (memoryEntry && !this.isExpired(memoryEntry.data as CacheEntry)) {
       memoryEntry.hits++;
-      return (memoryEntry.data as CacheEntry).data;
+      return this.copy((memoryEntry.data as CacheEntry).data);
     }
 
     // L2: Persistent cache
@@ -103,7 +128,7 @@ export class AssetCache {
         // Promote to memory cache
         this.memoryCache.set(key, persistentEntry);
         persistentEntry.hits++;
-        return persistentEntry.data;
+        return this.copy(persistentEntry.data);
       }
     }
 
@@ -128,11 +153,11 @@ export class AssetCache {
           } else {
             this.remoteHits++;
             remoteEntry.hits++;
-            this.memoryCache.set(key, remoteEntry);
+            this.memoryCache.set(key, this.copy(remoteEntry));
             if (this.persistentCache) {
-              await this.persistentCache.set(key, remoteEntry);
+              await this.persistentCache.set(key, this.copy(remoteEntry));
             }
-            return remoteEntry.data;
+            return this.copy(remoteEntry.data);
           }
         }
       } catch (error) {
@@ -148,11 +173,45 @@ export class AssetCache {
    */
   async set(asset: Asset, dataType: string, data: AssetData, ttl?: number): Promise<void> {
     const key = this.getCacheKey(asset, dataType);
+    const snapshot = this.copy(data);
+    if (!Number.isFinite(snapshot.lastUpdated) || snapshot.lastUpdated < 0) {
+      throw new Error('AssetData.lastUpdated must be a finite non-negative observation timestamp');
+    }
+    return this.ordered(key, () => this.write(key, dataType, snapshot, ttl));
+  }
+
+  private async write(key: string, dataType: string, data: AssetData, ttl?: number): Promise<void> {
+    // Equal observation timestamps retain invocation order within this cache instance.
+    let version = this.observations.get(key) ?? -1;
+    const memory = this.memoryCache.get(key)?.data as CacheEntry | undefined;
+    const persistent = this.persistentCache ? await this.persistentCache.get(key) : null;
+    let remote: CacheEntry | null = null;
+    let remoteReadable = true;
+    if (this.remoteProvider) {
+      try {
+        const value = await this.remoteProvider.get(key);
+        remote = this.normalizeRemoteEntry(value);
+        if (value !== null && value !== undefined && !remote) {
+          this.remoteErrors++;
+          remoteReadable = false;
+        }
+      } catch {
+        this.remoteErrors++;
+        // Do not write a remote tier whose existing fence could not be read.
+        remoteReadable = false;
+      }
+    }
+    for (const stored of [memory, persistent, remote]) {
+      if (stored) version = Math.max(version, stored.observationVersion ?? stored.data.lastUpdated);
+    }
+    if (data.lastUpdated < version) return;
+    this.observations.set(key, data.lastUpdated);
     const entryTTL = ttl !== undefined && Number.isFinite(ttl) && ttl >= 0
       ? ttl
       : this.getDefaultTTL(dataType);
 
     const entry: CacheEntry = {
+      observationVersion: data.lastUpdated,
       data,
       timestamp: Date.now(),
       ttl: entryTTL,
@@ -167,12 +226,12 @@ export class AssetCache {
       await this.persistentCache.set(key, entry);
     }
 
-    if (this.config.remote?.enabled && this.remoteProvider) {
+    if (remoteReadable && this.config.remote?.enabled && this.remoteProvider) {
       const configuredRemoteTTL = this.config.remote.ttl;
       const remoteTTL = Number.isFinite(configuredRemoteTTL) && configuredRemoteTTL >= 0
         ? configuredRemoteTTL
         : entryTTL;
-      const remoteEntry: CacheEntry = { ...entry, timestamp: Date.now(), ttl: remoteTTL };
+      const remoteEntry: CacheEntry = this.copy({ ...entry, ttl: remoteTTL });
       try {
         this.serializeRemoteEntry(remoteEntry);
         await this.remoteProvider.set(key, remoteEntry, remoteTTL);
@@ -228,32 +287,48 @@ export class AssetCache {
    * Invalidate all assets matching a pattern
    */
   async invalidatePattern(pattern: string): Promise<CacheInvalidationResult> {
-    const memoryKeys = this.memoryCache.keys();
-    const matchingKeys = memoryKeys.filter(key => key.includes(pattern));
+    if (typeof pattern !== 'string' || pattern.trim().length === 0) {
+      throw new Error('A non-empty literal cache-key substring is required');
+    }
+    const keys = new Set([...this.memoryCache.keys(), ...this.operations.keys()]);
     let persistentComplete = true;
     let remoteComplete = true;
-
-    for (const key of matchingKeys) {
-      this.memoryCache.delete(key);
-      if (this.persistentCache) {
-        try {
-          await this.persistentCache.delete(key);
-        } catch {
-          persistentComplete = false;
-        }
+    if (this.persistentCache) {
+      try {
+        for (const key of await this.persistentCache.keys()) keys.add(key);
+      } catch {
+        persistentComplete = false;
       }
     }
-
     if (this.config.remote?.enabled && this.remoteProvider) {
       try {
-        await this.remoteProvider.clear();
-        this.remoteKeys.clear();
-        this.remoteSize = 0;
+        if (!this.remoteProvider.keys) remoteComplete = false;
+        else for (const key of await this.remoteProvider.keys()) keys.add(key);
+        for (const key of this.remoteKeys) keys.add(key);
       } catch {
         this.remoteErrors++;
         remoteComplete = false;
       }
     }
+
+    for (const key of [...keys].filter(key => key.includes(pattern))) {
+      await this.ordered(key, async () => {
+        this.memoryCache.delete(key);
+        if (this.persistentCache) {
+          try { await this.persistentCache.delete(key); } catch { persistentComplete = false; }
+        }
+        if (this.remoteProvider) {
+          try {
+            await this.remoteProvider.delete(key);
+            this.remoteKeys.delete(key);
+          } catch {
+            this.remoteErrors++;
+            remoteComplete = false;
+          }
+        }
+      });
+    }
+    this.remoteSize = this.remoteKeys.size;
 
     return {
       complete: persistentComplete && remoteComplete,
@@ -410,6 +485,7 @@ export class AssetCache {
             headers: {
               Accept: 'application/json',
               'Content-Type': 'application/json',
+              'X-Cache-Observation-Version': String(entry.observationVersion ?? entry.data.lastUpdated),
             },
             body: serializedEntry,
             signal: controller?.signal,
@@ -463,6 +539,9 @@ export class AssetCache {
     if (
       !candidate.data ||
       typeof candidate.data !== 'object' ||
+      !Number.isFinite(candidate.data.lastUpdated) || candidate.data.lastUpdated < 0 ||
+      (candidate.observationVersion !== undefined &&
+        (!Number.isFinite(candidate.observationVersion) || candidate.observationVersion < 0)) ||
       typeof candidate.timestamp !== 'number' ||
       !Number.isFinite(candidate.timestamp) ||
       typeof candidate.ttl !== 'number' ||
@@ -475,6 +554,7 @@ export class AssetCache {
     }
 
     return {
+      observationVersion: candidate.observationVersion,
       data: candidate.data as AssetData,
       timestamp: candidate.timestamp,
       ttl: candidate.ttl,

@@ -759,3 +759,48 @@ ISC
 ## Contributing
 
 See [CONTRIBUTING.md](../../CONTRIBUTING.md) for contribution guidelines.
+# Asset cache observation and ownership semantics
+
+`AssetCache.set()` snapshots data using `structuredClone`; each `get()` returns
+a new deep copy, including nested arrays. Mutating input or returned data cannot
+change a cached observation. Values must be structured-cloneable; unsupported
+values reject before storage. Cyclic values work locally but cannot be serialized
+to persistent JSON or remote JSON. Remote serialization errors remain best effort.
+
+`AssetData.lastUpdated` is the observation timestamp, in milliseconds, and must be
+finite and non-negative. Cache entries carry it as `observationVersion`. Writes
+older than a known/stored observation are ignored. Equal timestamps are accepted
+in invocation order. Reads, promotions and writes are serialized per key within
+one `AssetCache` instance; a failed operation does not block later operations.
+Persistent files also reject older versions. Persistent directories should have
+a single process writer. Shared remote providers must atomically compare
+`observationVersion` and reject older writes in their `set` implementation; the
+HTTP adapter sends this field and `X-Cache-Observation-Version` for the server to
+enforce. Client-side ordering alone does not fence independent clients. If a
+remote fence cannot be read, the local write proceeds and the remote write is
+skipped. This increments the remote error count.
+
+`invalidatePattern(pattern)` accepts a non-empty, case-sensitive **literal
+substring of the generated cache key**. Keys are currently hashed: use
+`CacheKey.forDataType(asset, type)` for an exact key, not an asset symbol.
+There are no wildcards or regular expressions; `*` and `.*` are literal text.
+Only enumerated matching keys are deleted, never the whole remote store.
+Persistent entries now store their original key. Legacy files without a verifiable
+key or enumeration/deletion failures produce `complete: false` for the affected
+tier. Migrate legacy directories by explicitly clearing the cache. Remote providers
+may implement `keys(): Promise<string[]>`, enumerating only their cache namespace.
+Providers without it (including the built-in HTTP adapter) invalidate known matches
+but report `remote: false`, since remote-only keys cannot be proven absent.
+
+`NetworkCompatibility.checkCompatibility` accepts
+`context.networkMetadata = { network, features: Record<string, boolean> }`.
+The metadata network must match the context network. Each required feature is
+reported in `result.featureSupport`: `true` is `supported`; `false` is
+`unsupported` and adds an incompatibility reason. Missing declarations, malformed
+values, inherited properties, and metadata for another network are `unknown` and
+add warnings without independently rejecting compatibility. Unrelated features
+are ignored. Existing network, operation and issuer rules still apply.
+`AssetIntelligence.checkCompatibility` evaluates explicit metadata on every call
+and returns feature results without reading or populating the metadata-free
+compatibility result cache.
+

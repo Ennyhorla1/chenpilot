@@ -142,6 +142,25 @@ describe('AssetIntelligence behavior', () => {
     expect(versionTwo.compatible).toBe(false);
     expect(check).toHaveBeenCalledTimes(3);
   });
+
+  it('evaluates changing network metadata without reusing or contaminating cached compatibility', async () => {
+    (intelligence as any).networkCompatibility.updateRule('testnet', { requiredFeatures: ['feature'] });
+    jest.spyOn((intelligence as any).assetValidator, 'validateMetadata').mockResolvedValue({
+      verified: true, status: 'verified', reasons: [], score: 100,
+    });
+    const unknown = await intelligence.checkCompatibility(asset, { network: 'testnet' });
+    expect(unknown.featureSupport).toEqual({ feature: 'unknown' });
+    const unsupported = await intelligence.checkCompatibility(asset, {
+      network: 'testnet', networkMetadata: { network: 'testnet', features: { feature: false } },
+    });
+    expect(unsupported.compatible).toBe(false);
+    expect(unsupported.featureSupport).toEqual({ feature: 'unsupported' });
+    const supported = await intelligence.checkCompatibility(asset, {
+      network: 'testnet', networkMetadata: { network: 'testnet', features: { feature: true } },
+    });
+    expect(supported.featureSupport).toEqual({ feature: 'supported' });
+    expect(await intelligence.checkCompatibility(asset, { network: 'testnet' })).toEqual(unknown);
+  });
 });
 
 describe('TrustScorer handling of unavailable and stale signals', () => {
