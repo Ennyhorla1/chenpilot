@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import { AssetCache, CacheConfig, RemoteCacheProvider } from '../core/AssetCache';
+import { CacheKey } from '../cache/CacheKey';
 
 const asset = { code: 'USDC', issuer: 'GREMOTE', network: 'testnet' as const };
 
@@ -198,7 +199,9 @@ describe('AssetCache remote writes', () => {
     await cache.set(asset, 'general', circular);
 
     expect(remoteCalled).toBe(false);
-    expect(await cache.get(asset, 'general')).toBe(circular);
+    const copy = await cache.get(asset, 'general');
+    expect(copy).not.toBe(circular);
+    expect((copy as any).self).toBe(copy);
     expect(cache.getStats().remote.errors).toBe(1);
   });
 
@@ -287,18 +290,21 @@ describe('AssetCache remote invalidation', () => {
 
   it('invalidates remote entries for pattern requests', async () => {
     let cleared = false;
+    const deleted: string[] = [];
     const provider: RemoteCacheProvider = {
       get: async () => null,
       set: async () => undefined,
-      delete: async () => undefined,
+      keys: async () => [CacheKey.forDataType(asset, 'general')],
+      delete: async key => { deleted.push(key); },
       clear: async () => { cleared = true; },
     };
     const cache = new AssetCache(config(provider));
 
     await cache.set(asset, 'general', { lastUpdated: 100 });
-    const result = await cache.invalidatePattern('USDC');
+    const result = await cache.invalidatePattern(CacheKey.forDataType(asset, 'general'));
 
-    expect(cleared).toBe(true);
+    expect(cleared).toBe(false);
+    expect(deleted).toHaveLength(1);
     expect(result.complete).toBe(true);
   });
 
@@ -308,6 +314,7 @@ describe('AssetCache remote invalidation', () => {
       set: async () => undefined,
       delete: async () => undefined,
       clear: async () => { throw new Error('remote unavailable'); },
+      keys: async () => { throw new Error('remote unavailable'); },
     };
     const cache = new AssetCache(config(provider));
 

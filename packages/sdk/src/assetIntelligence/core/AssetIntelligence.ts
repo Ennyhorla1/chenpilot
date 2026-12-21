@@ -256,7 +256,8 @@ export class AssetIntelligence {
     try {
       // Check cache first
       const cacheKey = `${context.network}:${context.operation || 'any'}:${context.version || 'any'}`;
-      const cached = context.metadata === undefined ? await providerRequest(() => this.cache.get(asset, 'compatibility'), {
+      const cacheable = context.metadata === undefined && context.networkMetadata === undefined;
+      const cached = cacheable ? await providerRequest(() => this.cache.get(asset, 'compatibility'), {
         provider: 'asset-cache', operation: 'checkCompatibility', signal: options.signal,
       }) : null;
       if (cached?.compatibility?.[cacheKey]) {
@@ -291,6 +292,7 @@ export class AssetIntelligence {
       const compatible = networkResult.compatible && validationResult.verified && (versionResult?.compatible ?? true);
 
       const result: CompatibilityResult = {
+        featureSupport: networkResult.featureSupport,
         compatible,
         reasons,
         warnings,
@@ -304,7 +306,9 @@ export class AssetIntelligence {
         },
         lastUpdated: Date.now(),
       };
-      if (context.metadata === undefined) await this.cache.set(asset, 'compatibility', assetData);
+      // Explicit compatibility declarations are evaluated per call and must not poison
+      // the metadata-free compatibility cache.
+      if (cacheable) await this.cache.set(asset, 'compatibility', assetData);
 
       return result;
     } catch (error) {
