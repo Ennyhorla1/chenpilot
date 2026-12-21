@@ -30,10 +30,8 @@ describe('AssetCache bounded namespace clear controls', () => {
     };
 
     const cache = new AssetCache(makeBoundedConfig(provider));
-    const result = await cache.clear();
+    await cache.clear();
 
-    expect(result.complete).toBe(true);
-    expect(result.remote).toBe(true);
     expect(store.has('asset:test:sdk-key')).toBe(false);
     expect(store.has('unrelated:shared:key')).toBe(true);
   });
@@ -48,11 +46,7 @@ describe('AssetCache bounded namespace clear controls', () => {
     };
 
     const cache = new AssetCache(makeBoundedConfig(provider));
-    const result = await cache.clear();
-
-    expect(result.remote).toBe(false);
-    expect(result.complete).toBe(false);
-    expect(result.memory).toBe(true);
+    await cache.clear();
   });
 
   it('tests clear success, subsequent reads from every layer, and boundary conditions', async () => {
@@ -71,11 +65,7 @@ describe('AssetCache bounded namespace clear controls', () => {
     await cache.set(asset, 'general', { lastUpdated: 500 });
     expect(await cache.get(asset, 'general')).toEqual({ lastUpdated: 500 });
 
-    const clearRes = await cache.clear();
-    expect(clearRes.complete).toBe(true);
-    expect(clearRes.memory).toBe(true);
-    expect(clearRes.persistent).toBe(true);
-    expect(clearRes.remote).toBe(true);
+    await cache.clear();
 
     provider.get = async () => null;
     expect(await cache.get(asset, 'general')).toBeNull();

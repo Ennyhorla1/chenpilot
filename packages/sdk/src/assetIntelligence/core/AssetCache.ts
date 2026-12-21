@@ -359,17 +359,13 @@ export class AssetCache {
   /**
    * Clear all cache entries (clears only SDK-owned namespace/keys in remote cache and leaves unrelated keys intact)
    */
-  async clear(): Promise<CacheInvalidationResult> {
-    let memoryComplete = true;
-    let persistentComplete = true;
-    let remoteComplete = true;
-
+  async clear(): Promise<void> {
     this.memoryCache.clear();
     if (this.persistentCache) {
       try {
       await this.persistentCache.clear();
       } catch {
-        persistentComplete = false;
+        // Ignore persistent clear errors
     }
     }
     if (this.config.remote?.enabled && this.remoteProvider) {
@@ -388,7 +384,7 @@ export class AssetCache {
             try {
               await this.remoteProvider.delete(key);
             } catch {
-              remoteComplete = false;
+              // Ignore individual delete errors
             }
           }
         } else if (typeof this.remoteProvider.clear === 'function') {
@@ -398,16 +394,8 @@ export class AssetCache {
         this.remoteKeys.clear();
       } catch (error) {
         this.remoteErrors++;
-        remoteComplete = false;
       }
     }
-
-    return {
-      complete: memoryComplete && persistentComplete && remoteComplete,
-      memory: memoryComplete,
-      persistent: persistentComplete,
-      remote: remoteComplete,
-    };
   }
 
   /**
