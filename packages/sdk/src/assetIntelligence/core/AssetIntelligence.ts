@@ -25,7 +25,9 @@ import {
   AssetIntelligenceError,
   MetadataRevision,
 } from './types';
-import { combineSignals, isAbortError, throwIfAborted } from '../../abort';
+import { isAbortError, throwIfAborted } from '../../abort';
+import { CompatibilityMetadataError, parseAssetCompatibilityMetadata } from '../compatibility/metadataSchema';
+import { ProviderError, providerFetch, providerRequest } from '../../providerErrors';
 
 /** Default per-provider request deadline when none is configured by the caller. */
 const DEFAULT_PROVIDER_TIMEOUT_MS = 5_000;
@@ -90,7 +92,7 @@ export class AssetIntelligence {
    * @param asset - The asset to look up.
    * @param options - Optional cancellation signal and per-provider deadlines.
    *   When the signal fires (or any deadline fires) before all providers have
-   *   responded, the returned promise rejects with an AbortError and the cache
+   *   responded, the promise rejects with PROVIDER_CANCELLED or PROVIDER_TIMEOUT and the cache
    *   is NOT populated with partial data.
    */
   async getAssetInfo(asset: Asset, options: AssetLookupOptions = {}): Promise<AssetData | null> {
@@ -99,7 +101,9 @@ export class AssetIntelligence {
     try {
       // Check cache first — a cache hit never touches external providers so no
       // deadline is needed here.
-      const cached = await this.cache.get(asset, 'general');
+      const cached = await providerRequest(() => this.cache.get(asset, 'general'), {
+        provider: 'asset-cache', operation: 'getAssetInfo', signal: options.signal,
+      });
       if (cached) {
         return cached;
       }
@@ -116,13 +120,10 @@ export class AssetIntelligence {
       const revision = this.metadataRevisions.record(asset, metadata);
 
       // ── Trust score ───────────────────────────────────────────────────────
-      const trustSignal = this.buildProviderSignal(options, options.deadlines?.trustMs);
-      let trust: TrustScore;
-      try {
-        trust = await this.trustScorer.calculateTrustScore(asset, trustSignal.signal);
-      } finally {
-        trustSignal.cleanup();
-      }
+      const trust = await providerRequest(signal => this.trustScorer.calculateTrustScore(asset, signal), {
+        provider: 'trust', operation: 'calculateTrustScore', signal: options.signal,
+        timeoutMs: options.deadlines?.trustMs ?? DEFAULT_PROVIDER_TIMEOUT_MS,
+      });
 
       throwIfAborted(options.signal);
 
@@ -149,7 +150,7 @@ export class AssetIntelligence {
     } catch (error) {
       // Re-throw abort errors with their original identity so callers can
       // distinguish cancellation from ordinary provider failures.
-      if (isAbortError(error)) throw error;
+      if (isAbortError(error) || error instanceof ProviderError) throw error;
       throw new AssetIntelligenceError(
         'PROVIDER_ERROR',
         `Failed to get asset info: ${error instanceof Error ? error.message : String(error)}`,
@@ -169,7 +170,9 @@ export class AssetIntelligence {
 
     try {
       // Check cache first
-      const cached = await this.cache.get(asset, 'price');
+      const cached = await providerRequest(() => this.cache.get(asset, 'price'), {
+        provider: 'asset-cache', operation: 'getAssetPrice', signal: options.signal,
+      });
       if (cached && cached.price) {
         return { status: 'available', price: cached.price };
       }
@@ -180,7 +183,7 @@ export class AssetIntelligence {
         reason: hasConfiguredSource ? 'provider_unavailable' : 'no_configured_source',
       };
     } catch (error) {
-      if (isAbortError(error)) throw error;
+      if (isAbortError(error) || error instanceof ProviderError) throw error;
       throw new AssetIntelligenceError(
         'PRICE_UNAVAILABLE',
         `Failed to get asset price: ${error instanceof Error ? error.message : String(error)}`,
@@ -201,19 +204,18 @@ export class AssetIntelligence {
 
     try {
       // Check cache first
-      const cached = await this.cache.get(asset, 'trust');
+      const cached = await providerRequest(() => this.cache.get(asset, 'trust'), {
+        provider: 'asset-cache', operation: 'getTrustScore', signal: options.signal,
+      });
       if (cached && cached.trust) {
         return cached.trust;
       }
 
       // Merge the caller's external signal with the trust-specific deadline.
-      const trustSignal = this.buildProviderSignal(options, options.deadlines?.trustMs);
-      let trustScore: TrustScore;
-      try {
-        trustScore = await this.trustScorer.calculateTrustScore(asset, trustSignal.signal);
-      } finally {
-        trustSignal.cleanup();
-      }
+      const trustScore = await providerRequest(signal => this.trustScorer.calculateTrustScore(asset, signal), {
+        provider: 'trust', operation: 'calculateTrustScore', signal: options.signal,
+        timeoutMs: options.deadlines?.trustMs ?? DEFAULT_PROVIDER_TIMEOUT_MS,
+      });
 
       // Guard: do not cache if the caller's signal fired during the fetch.
       throwIfAborted(options.signal);
@@ -226,7 +228,7 @@ export class AssetIntelligence {
 
       return trustScore;
     } catch (error) {
-      if (isAbortError(error)) throw error;
+      if (isAbortError(error) || error instanceof ProviderError) throw error;
       throw new AssetIntelligenceError(
         'TRUST_CHECK_FAILED',
         `Failed to get trust score: ${error instanceof Error ? error.message : String(error)}`,
@@ -249,43 +251,45 @@ export class AssetIntelligence {
     options: AssetLookupOptions = {},
   ): Promise<CompatibilityResult> {
     throwIfAborted(options.signal);
+    if (context.metadata !== undefined) parseAssetCompatibilityMetadata(context.metadata);
 
     try {
       // Check cache first
       const cacheKey = `${context.network}:${context.operation || 'any'}:${context.version || 'any'}`;
-      const cached = context.networkMetadata === undefined
-        ? await this.cache.get(asset, 'compatibility') : null;
-      if (context.networkMetadata === undefined && cached?.compatibility?.[cacheKey]) {
+      const cacheable = context.metadata === undefined && context.networkMetadata === undefined;
+      const cached = cacheable ? await providerRequest(() => this.cache.get(asset, 'compatibility'), {
+        provider: 'asset-cache', operation: 'checkCompatibility', signal: options.signal,
+      }) : null;
+      if (cached?.compatibility?.[cacheKey]) {
         return cached.compatibility[cacheKey];
       }
 
       // Build a per-compatibility deadline signal.
-      const compatSignal = this.buildProviderSignal(options, options.deadlines?.compatibilityMs);
-      let networkResult: CompatibilityResult;
-      let validationResult: Awaited<ReturnType<AssetValidator['validateMetadata']>>;
-      try {
+      const { networkResult, validationResult, versionResult } = await providerRequest(async signal => {
         // Both calls share the same combined signal — if either the external
         // signal or the compatibility deadline fires, both stop.
-        networkResult = await this.networkCompatibility.checkCompatibility(
+        const networkResult = await this.networkCompatibility.checkCompatibility(
           asset,
           context,
-          compatSignal.signal,
+          signal,
         );
-        validationResult = await this.assetValidator.validateMetadata(
+        const validationResult = await this.assetValidator.validateMetadata(
           asset,
           {},
-          compatSignal.signal,
+          signal,
         );
-      } finally {
-        compatSignal.cleanup();
-      }
+        const versionResult = context.metadata === undefined ? undefined
+          : await this.versionCompatibility.checkMetadata('sdk', context.metadata);
+        return { networkResult, validationResult, versionResult };
+      }, { provider: 'compatibility', operation: 'checkCompatibility', signal: options.signal,
+        timeoutMs: options.deadlines?.compatibilityMs ?? DEFAULT_PROVIDER_TIMEOUT_MS });
 
       // Guard: do not cache if the caller's signal fired.
       throwIfAborted(options.signal);
 
-      const reasons = [...networkResult.reasons, ...validationResult.reasons];
-      const warnings = [...networkResult.warnings, ...validationResult.reasons];
-      const compatible = networkResult.compatible && validationResult.verified;
+      const reasons = [...networkResult.reasons, ...validationResult.reasons, ...(versionResult?.reasons ?? [])];
+      const warnings = [...networkResult.warnings, ...validationResult.reasons, ...(versionResult?.warnings ?? [])];
+      const compatible = networkResult.compatible && validationResult.verified && (versionResult?.compatible ?? true);
 
       const result: CompatibilityResult = {
         featureSupport: networkResult.featureSupport,
@@ -302,13 +306,13 @@ export class AssetIntelligence {
         },
         lastUpdated: Date.now(),
       };
-      // Explicit network declarations are evaluated per call and must not poison
+      // Explicit compatibility declarations are evaluated per call and must not poison
       // the metadata-free compatibility cache.
-      if (context.networkMetadata === undefined) await this.cache.set(asset, 'compatibility', assetData);
+      if (cacheable) await this.cache.set(asset, 'compatibility', assetData);
 
       return result;
     } catch (error) {
-      if (isAbortError(error)) throw error;
+      if (isAbortError(error) || error instanceof ProviderError || error instanceof CompatibilityMetadataError) throw error;
       throw new AssetIntelligenceError(
         'COMPATIBILITY_CHECK_FAILED',
         `Failed to check compatibility: ${error instanceof Error ? error.message : String(error)}`,
@@ -369,25 +373,6 @@ export class AssetIntelligence {
   }
 
   // ─── Private helpers ──────────────────────────────────────────────────────
-
-  /**
-   * Builds a `CombinedSignal` for a single provider call by merging the
-   * caller's external signal with an optional per-provider deadline.
-   *
-   * When no deadline is provided for the provider category, the SDK-wide
-   * default (DEFAULT_PROVIDER_TIMEOUT_MS) is used so every outbound request
-   * has a bounded lifetime even without explicit caller configuration.
-   *
-   * Always call `.cleanup()` in a `finally` block to release the timeout and
-   * remove the abort listener from the external signal.
-   */
-  private buildProviderSignal(
-    options: AssetLookupOptions,
-    providerDeadlineMs: number | undefined,
-  ) {
-    const timeoutMs = providerDeadlineMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
-    return combineSignals(timeoutMs, options.signal);
-  }
 
   /**
    * Fetch metadata from the configured Horizon and Stellar TOML providers.
@@ -459,34 +444,24 @@ export class AssetIntelligence {
   /**
    * Execute a single HTTP request to an external provider.
    *
-   * Merges the caller's external cancellation signal with the appropriate
-   * per-provider deadline (via `combineSignals`) so whichever fires first
-   * aborts the fetch.  The timeout is always cleared in the `finally` block
-   * to prevent leaks on both success and failure paths.
+   * Races the caller's signal and the provider deadline, including body reads,
+   * and preserves a typed error even if the transport ignores cancellation.
    *
    * @param url - The URL to fetch.
    * @param options - Caller-supplied lookup options (signal + deadlines).
-   * @param provider - Which provider category is making this call, used to
-   *   select the correct per-provider deadline.
+   * @param deadlineMs - Maximum duration of this HTTP hop, including its body.
    */
   private async fetchProvider(
     url: string,
     options: AssetLookupOptions = {},
     deadlineMs: number = DEFAULT_PROVIDER_TIMEOUT_MS,
   ): Promise<Response> {
-    const { signal, cleanup } = combineSignals(deadlineMs, options.signal);
-    try {
-      return await fetch(url, { signal: signal as AbortSignal | undefined });
-    } catch (error) {
-      // Preserve abort identity — do NOT wrap it in AssetIntelligenceError.
-      if (isAbortError(error)) throw error;
-      throw new AssetIntelligenceError(
-        'METADATA_UNAVAILABLE',
-        `Metadata provider request failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    } finally {
-      cleanup();
-    }
+    return providerFetch(signal => fetch(url, { signal }), {
+      provider: url,
+      operation: 'metadata',
+      signal: options.signal,
+      timeoutMs: deadlineMs,
+    });
   }
 
   private parseTomlCurrency(toml: string, asset: Asset): Partial<NonNullable<AssetData['metadata']>> | null {

@@ -60,6 +60,8 @@ export {
   FailureAnalysis,
 } from "./types";
 export * from "./abort";
+export * from "./providerErrors";
+export * from "./assetIntelligence/compatibility/metadataSchema";
 export * from "./recovery";
 export * from "./planVerification";
 export * from "./signature-providers";

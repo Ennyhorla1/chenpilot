@@ -17,7 +17,7 @@ export type Network = 'public' | 'testnet' | 'futurenet' | 'standalone';
  * deadline that was previously applied globally.
  */
 export interface ProviderDeadlines {
-  /** Maximum time (ms) for the Horizon + Stellar TOML metadata fetch. */
+  /** Maximum time (ms) per Horizon or Stellar TOML HTTP hop, including its body. */
   metadataMs?: number;
   /** Maximum time (ms) for trust-signal provider calls. */
   trustMs?: number;
@@ -134,6 +134,8 @@ export interface CompatibilityContext {
   network: Network;
   operation?: Operation;
   version?: string;
+  /** Versioned provider metadata, validated before evaluating compatibility. */
+  metadata?: unknown;
 }
 
 export interface NetworkMetadata {

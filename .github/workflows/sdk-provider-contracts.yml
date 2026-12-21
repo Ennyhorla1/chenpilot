@@ -1,0 +1,43 @@
+name: SDK provider contracts
+
+on:
+  pull_request:
+    paths: ['packages/sdk/**', '.github/workflows/sdk-provider-contracts.yml']
+  push:
+    paths: ['packages/sdk/**', '.github/workflows/sdk-provider-contracts.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  provider-contracts:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/sdk
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: packages/sdk/package-lock.json
+      - run: npm ci
+      - name: Provider conformance, cache, cancellation and metadata tests
+        run: npm test -- --runInBand --testPathPattern='provider.conformance|AssetCache.remote|metadataSchema|assetIntelligence.behavior|horizonClient|agentErrorMapping|abortContract|contractClient'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install jsonschema==4.23.0
+      - name: Validate published schema and compatibility fixtures
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from jsonschema import Draft202012Validator
+          schema = json.loads(Path('schemas/asset-compatibility.v1.schema.json').read_text())
+          Draft202012Validator.check_schema(schema)
+          validator = Draft202012Validator(schema)
+          for fixture in Path('src/__fixtures__/asset-compatibility').glob('*.json'):
+              validator.validate(json.loads(fixture.read_text()))
+          PY

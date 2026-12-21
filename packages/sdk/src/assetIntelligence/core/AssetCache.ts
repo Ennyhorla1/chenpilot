@@ -72,10 +72,11 @@ export class AssetCache {
   private remoteProvider: RemoteCacheProvider | null;
   private operations = new Map<string, Promise<unknown>>();
   private observations = new Map<string, number>();
+  private remoteLookups = new Map<string, Promise<AssetData | null>>();
 
   private async ordered<T>(key: string, operation: () => Promise<T>): Promise<T> {
-    const previous = this.operations.get(key) ?? Promise.resolve();
-    const next = previous.catch(() => undefined).then(operation);
+    const previous = this.operations.get(key);
+    const next = previous ? previous.catch(() => undefined).then(operation) : operation();
     this.operations.set(key, next);
     try {
       return await next;
@@ -107,7 +108,17 @@ export class AssetCache {
    */
   async get(asset: Asset, dataType: 'general' | 'metadata' | 'price' | 'trust' | 'compatibility'): Promise<AssetData | null> {
     const key = this.getCacheKey(asset, dataType);
-    return this.ordered(key, () => this.read(key));
+    // Coalesce reads before entering the ordering queue, including misses and
+    // errors. Every caller receives its own copy of the shared lookup result.
+    const pending = this.remoteLookups.get(key);
+    if (pending) return this.copy(await pending);
+    const lookup = this.ordered(key, () => this.read(key));
+    this.remoteLookups.set(key, lookup);
+    try {
+      return this.copy(await lookup);
+    } finally {
+      if (this.remoteLookups.get(key) === lookup) this.remoteLookups.delete(key);
+    }
   }
 
   private async read(key: string): Promise<AssetData | null> {
@@ -133,6 +144,10 @@ export class AssetCache {
     }
 
     // L3: Remote cache (if configured)
+    return this.readRemote(key);
+  }
+
+  private async readRemote(key: string): Promise<AssetData | null> {
     if (this.config.remote?.enabled && this.remoteProvider) {
       try {
         const remoteValue = await this.remoteProvider.get(key);
@@ -177,6 +192,9 @@ export class AssetCache {
     if (!Number.isFinite(snapshot.lastUpdated) || snapshot.lastUpdated < 0) {
       throw new Error('AssetData.lastUpdated must be a finite non-negative observation timestamp');
     }
+    // A read issued after this write must wait for it instead of joining an
+    // older lookup that is still in progress.
+    this.remoteLookups.delete(key);
     return this.ordered(key, () => this.write(key, dataType, snapshot, ttl));
   }
 

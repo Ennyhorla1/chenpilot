@@ -1,6 +1,7 @@
 import { SorobanNetwork } from "./types";
 import type { AbortSignalLike } from "./types";
-import { throwIfAborted } from "./abort";
+import { abortableWait, throwIfAborted } from "./abort";
+import { ProviderError, providerFetch } from './providerErrors';
 import {
   NetworkIdentityVerifier,
   NetworkIdentityVerifierConfig,
@@ -306,28 +307,30 @@ export class ContractClient {
   async query<TDecoded = unknown>(
     request: QueryRequest<TDecoded>
   ): Promise<ContractResult<TDecoded>> {
+    throwIfAborted(request.signal);
     this.validateCall(request);
-    await this.assertNetworkIdentity(true, false);
+    await abortableWait(this.assertNetworkIdentity(true, false), request.signal);
     const raw = await this.rpc("getLedgerEntries", {
       keys: [this.ledgerEntryKey(request.contractId, request.method, request.args)],
-    });
-    return this.toContractResult(raw, request.decoder, request.resultSpec);
+    }, {}, request.signal);
+    return this.toContractResult(raw, request.decoder, request.resultSpec, request.signal);
   }
 
   async simulate<TDecoded = unknown>(
     request: SimulationRequest<TDecoded>
   ): Promise<SimulationResult<TDecoded>> {
+    throwIfAborted(request.signal);
     this.validateCall(request);
-    await this.assertNetworkIdentity(true, false);
+    await abortableWait(this.assertNetworkIdentity(true, false), request.signal);
     const raw = await this.rpc<Record<string, unknown>>("simulateTransaction", {
       transaction: request.transactionXdr,
       contractId: request.contractId,
       method: request.method,
       args: request.args ?? [],
       sourceAccount: request.sourceAccount,
-    });
+    }, {}, request.signal);
 
-    const base = await this.toContractResult(raw, request.decoder, request.resultSpec);
+    const base = await this.toContractResult(raw, request.decoder, request.resultSpec, request.signal);
     const authEntries = extractArray(raw, ["result", "auth"]);
     const feeEstimate = extractFeeEstimate(raw);
     const warnings = extractWarnings(raw);
@@ -491,7 +494,8 @@ export class ContractClient {
   private async toContractResult<TDecoded>(
     raw: unknown,
     decoder?: ResultDecoder<TDecoded>,
-    resultSpec?: ResultSpec
+    resultSpec?: ResultSpec,
+    signal?: AbortSignalLike
   ): Promise<ContractResult<TDecoded>> {
     const decoded = (decoder ?? identityDecoder<TDecoded>)(extractReturnValue(raw));
 
@@ -505,7 +509,7 @@ export class ContractClient {
     return {
       raw,
       decoded,
-      compatibility: await this.checkCompatibility(),
+      compatibility: await this.checkCompatibility(signal),
     };
   }
 
@@ -516,12 +520,12 @@ export class ContractClient {
     signal?: AbortSignalLike
   ): Promise<T> {
     throwIfAborted(signal);
-    const response = await this.fetcher(this.rpcUrl, {
+    const response = await providerFetch(transportSignal => this.fetcher(this.rpcUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...headers },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-      signal: signal as AbortSignal | undefined,
-    });
+      signal: transportSignal,
+    }), { provider: this.rpcUrl, operation: method, signal });
 
     if (!response.ok) {
       throw new Error(`RPC HTTP ${response.status}: ${response.statusText}`);
@@ -537,7 +541,8 @@ export class ContractClient {
     return payload.result;
   }
 
-  private async checkCompatibility(): Promise<CompatibilityReport> {
+  private async checkCompatibility(signal?: AbortSignalLike): Promise<CompatibilityReport> {
+    throwIfAborted(signal);
     const warnings: string[] = [];
     const compatibleNetworks = this.compatibility?.supportedNetworks;
     let compatible = !compatibleNetworks || compatibleNetworks.includes(this.network);
@@ -551,7 +556,7 @@ export class ContractClient {
       (this.compatibility?.minProtocolVersion ||
         this.compatibility?.maxProtocolVersion)
     ) {
-      await this.loadProtocolVersion();
+      await this.loadProtocolVersion(signal);
     }
 
     if (
@@ -584,14 +589,15 @@ export class ContractClient {
     };
   }
 
-  private async loadProtocolVersion(): Promise<void> {
+  private async loadProtocolVersion(signal?: AbortSignalLike): Promise<void> {
     try {
-      const raw = await this.rpc<Record<string, unknown>>("getNetwork", {});
+      const raw = await this.rpc<Record<string, unknown>>("getNetwork", {}, {}, signal);
       const version = raw["protocolVersion"] ?? raw["protocol_version"];
       if (version !== undefined) {
         this.protocolVersion = Number(version);
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof ProviderError) throw error;
       this.protocolVersion = undefined;
     }
   }

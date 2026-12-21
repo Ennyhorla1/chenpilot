@@ -6,6 +6,7 @@
 import { Asset, Network, CompatibilityResult, CompatibilityContext } from '../core/types';
 import type { AbortSignalLike } from '../../types';
 import { throwIfAborted } from '../../abort';
+import { parseAssetCompatibilityMetadata } from './metadataSchema';
 
 export interface NetworkRule {
   network: Network;
@@ -84,6 +85,10 @@ export class NetworkCompatibility {
 
     const reasons: string[] = [];
     const warnings: string[] = [];
+    if (context.metadata !== undefined) {
+      const metadata = parseAssetCompatibilityMetadata(context.metadata);
+      if (!metadata.networks.includes(context.network)) reasons.push(`Metadata does not support network ${context.network}`);
+    }
 
     // Check if asset network matches context network
     if (asset.network !== context.network) {

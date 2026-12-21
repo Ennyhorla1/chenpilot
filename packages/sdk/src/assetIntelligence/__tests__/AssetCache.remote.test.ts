@@ -13,6 +13,42 @@ function config(provider: RemoteCacheProvider): CacheConfig {
 }
 
 describe('AssetCache remote reads', () => {
+  it.each(['hit', 'miss', 'reject'] as const)('coalesces %s lookups and releases state for a later retry', async outcome => {
+    let calls = 0;
+    let complete!: (value: unknown) => void;
+    let fail!: (reason: unknown) => void;
+    const pending = new Promise<unknown>((resolve, reject) => { complete = resolve; fail = reject; });
+    const provider: RemoteCacheProvider = {
+      get: () => { calls++; return pending; },
+      set: async () => undefined, delete: async () => undefined, clear: async () => undefined,
+    };
+    const cache = new AssetCache(config(provider));
+    const first = cache.get(asset, 'general');
+    const second = cache.get({ ...asset }, 'general');
+    expect(calls).toBe(1);
+    const data = { lastUpdated: 100 };
+    if (outcome === 'reject') fail(new Error('offline'));
+    else complete(outcome === 'miss' ? null : { data, timestamp: Date.now(), ttl: 60_000, hits: 0 });
+    const expected = outcome === 'hit' ? data : null;
+    expect(await Promise.all([first, second])).toEqual([expected, expected]);
+    provider.get = async () => { calls++; return null; };
+    // A hit is promoted to memory; misses and errors must perform a new read.
+    expect(await cache.get(asset, 'general')).toEqual(expected);
+    expect(calls).toBe(outcome === 'hit' ? 1 : 2);
+  });
+
+  it('does not coalesce distinct networks or data types', async () => {
+    let calls = 0;
+    const provider: RemoteCacheProvider = {
+      get: async () => { calls++; return null; }, set: async () => undefined,
+      delete: async () => undefined, clear: async () => undefined,
+    };
+    const cache = new AssetCache(config(provider));
+    await Promise.all([cache.get(asset, 'general'), cache.get(asset, 'price'),
+      cache.get({ ...asset, network: 'public' }, 'general')]);
+    expect(calls).toBe(3);
+  });
+
   it('reads a hit, increments stats, and promotes it to memory', async () => {
     const entry = { data: { lastUpdated: 100 }, timestamp: Date.now(), ttl: 60_000, hits: 0 };
     const provider: RemoteCacheProvider = {

@@ -29,6 +29,40 @@ const PASSPHRASE = "Test SDF Network ; September 2015";
 
 const NOW = 1_700_000_000_000;
 
+describe("abandoned session cleanup", () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it("clears partial signatures at expiry and rejects late responses after clock rollback", () => {
+    const clock = jest.spyOn(Date, "now").mockReturnValue(NOW);
+    const artifact = prepare({ expiresAt: NOW + 10 });
+    const coordinator = new OfflineSigningCoordinator(createBundle(artifact));
+    coordinator.addSignature(signatureFor(artifact));
+    expect(coordinator.cleanup(NOW + 9)).toBe(false);
+    expect(coordinator.getBundle().signatures).toHaveLength(1);
+    expect(coordinator.cleanup(NOW + 10)).toBe(true);
+    clock.mockReturnValue(NOW);
+    expect(coordinator.getBundle().signatures).toEqual([]);
+    expect(() => coordinator.addSignature(signatureFor(artifact))).toThrow("expired");
+    expect(() => coordinator.finalize()).toThrow("expired");
+    expect(coordinator.isComplete()).toBe(false);
+  });
+
+  it("retains a finalized result after expiry", () => {
+    jest.spyOn(Date, "now").mockReturnValue(NOW);
+    const artifact = prepare({ expiresAt: NOW + 10, threshold: 1 });
+    const coordinator = new OfflineSigningCoordinator(createBundle(artifact));
+    coordinator.addSignature(signatureFor(artifact));
+    const result = coordinator.finalize(NOW + 9);
+    expect(coordinator.cleanup(NOW + 10)).toBe(false);
+    expect(coordinator.finalize(NOW + 11)).toEqual(result);
+  });
+
+  it("does not expire an artifact without a deadline", () => {
+    const coordinator = new OfflineSigningCoordinator(createBundle(prepare()));
+    expect(coordinator.cleanup(Number.MAX_SAFE_INTEGER)).toBe(false);
+  });
+});
+
 function request(overrides: Partial<OfflineSigningRequest> = {}): OfflineSigningRequest {
   return {
     transactionXdr: "AAAAAgAAAABase64Xdr",

@@ -91,10 +91,10 @@ describe('AssetIntelligence behavior', () => {
     await expect((intelligence as any).fetchMetadata(asset)).rejects.toMatchObject({ code: 'ASSET_NOT_FOUND' });
   });
 
-  it('surfaces provider timeouts as metadata unavailable', async () => {
+  it('surfaces provider timeouts with a stable timeout code', async () => {
     jest.spyOn(global, 'fetch').mockRejectedValue(new Error('request timed out'));
 
-    await expect((intelligence as any).fetchMetadata(asset)).rejects.toMatchObject({ code: 'METADATA_UNAVAILABLE' });
+    await expect((intelligence as any).fetchMetadata(asset)).rejects.toMatchObject({ code: 'PROVIDER_TIMEOUT' });
   });
 
   it('rejects malformed TOML currency metadata', async () => {
@@ -370,7 +370,7 @@ describe('AssetIntelligence cancellation and per-provider deadlines', () => {
 
   // ── Per-provider deadline boundary ────────────────────────────────────────
 
-  it('rejects with AbortError when the metadata deadline fires before Horizon responds', async () => {
+  it('rejects with a typed timeout when the metadata deadline fires before Horizon responds', async () => {
     // Fetch hangs indefinitely — the metadataMs deadline should abort it.
     jest.spyOn(global, 'fetch').mockImplementation(
       () => new Promise<Response>(() => { /* never resolves */ }),
@@ -384,9 +384,9 @@ describe('AssetIntelligence cancellation and per-provider deadlines', () => {
     });
 
     // Advance past the deadline.
-    jest.advanceTimersByTime(100);
-
-    await expect(lookupPromise).rejects.toMatchObject({ name: 'AbortError' });
+    const assertion = expect(lookupPromise).rejects.toMatchObject({ code: 'PROVIDER_TIMEOUT' });
+    await jest.advanceTimersByTimeAsync(100);
+    await assertion;
   });
 
   it('resolves normally when all providers respond within their deadline', async () => {

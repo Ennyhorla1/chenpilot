@@ -15,6 +15,7 @@
   },
   "files": [
     "dist/**/*",
+    "schemas/*.json",
     "examples/**/*",
     "README.md"
   ],

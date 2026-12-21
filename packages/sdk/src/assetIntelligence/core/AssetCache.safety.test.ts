@@ -40,6 +40,47 @@ function setup(persistent = true) {
 }
 
 describe('asset cache observation fences and copies', () => {
+  it('gives coalesced callers independent copies of the same observation', async () => {
+    const { cache, provider } = setup(false);
+    const release = deferred();
+    let calls = 0;
+    provider.get = async () => {
+      calls++;
+      await release.promise;
+      return { data: { lastUpdated: 1, metadata: { name: 'original' } }, timestamp: Date.now(), ttl: 60_000, hits: 0 };
+    };
+    const first = cache.get(asset, 'general');
+    const second = cache.get(asset, 'general');
+    expect(calls).toBe(1);
+    release.resolve();
+    const [a, b] = await Promise.all([first, second]);
+    expect(a).not.toBe(b);
+    a!.metadata!.name = 'changed';
+    expect(b?.metadata?.name).toBe('original');
+    expect((await cache.get(asset, 'general'))?.metadata?.name).toBe('original');
+  });
+
+  it('does not let a read after a write join an older pending lookup', async () => {
+    const { cache, provider } = setup(false);
+    const release = deferred();
+    const originalGet = provider.get;
+    let calls = 0;
+    provider.get = async key => {
+      if (++calls === 1) {
+        await release.promise;
+        return { data: { lastUpdated: 1 }, timestamp: Date.now(), ttl: 60_000, hits: 0 };
+      }
+      return originalGet(key);
+    };
+    const before = cache.get(asset, 'general');
+    const write = cache.set(asset, 'general', { lastUpdated: 2 });
+    const after = cache.get(asset, 'general');
+    release.resolve();
+    expect(await before).toEqual({ lastUpdated: 1 });
+    await write;
+    expect(await after).toEqual({ lastUpdated: 2 });
+  });
+
   it('orders delayed writes across all tiers without timers', async () => {
     const started = deferred();
     const release = deferred();
