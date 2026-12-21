@@ -759,3 +759,17 @@ ISC
 ## Contributing
 
 See [CONTRIBUTING.md](../../CONTRIBUTING.md) for contribution guidelines.
+# Offline signing session expiry
+
+`expiresAt` is an optional absolute epoch timestamp in milliseconds. A session
+expires when `now >= expiresAt`; without a deadline it does not expire.
+`OfflineSigningCoordinator.cleanup(now?)` removes partial signatures and marks
+the session permanently expired. It returns true for expired sessions. Call it
+from an application maintenance loop to clean up idle coordinators; the SDK
+does not install background timers. Bundle reads, review, signature collection,
+completion checks, and finalization also perform cleanup lazily.
+Late responses cannot revive an expired coordinator, even if the clock moves
+backward. Results finalized before expiry are retained and repeated finalization
+returns the original result. The caller owns disposal of completed results.
+Standalone bundle functions do not own or clean up application session storage.
+
