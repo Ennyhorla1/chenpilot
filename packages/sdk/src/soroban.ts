@@ -5,6 +5,7 @@ import {
   SorobanNetwork,
 } from "./types";
 import { throwIfAborted } from "./abort";
+import { providerFetch } from './providerErrors';
 import type { AbortSignalLike } from "./types";
 
 // ─── Internal types for raw RPC payloads ─────────────────────────────────────
@@ -75,12 +76,12 @@ async function fetchRpc<T>(
 ): Promise<T> {
   throwIfAborted(signal);
 
-  const resp = await fetcher(rpcUrl, {
+  const resp = await providerFetch(transportSignal => fetcher(rpcUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-    signal: signal as AbortSignal | undefined,
-  });
+    signal: transportSignal,
+  }), { provider: rpcUrl, operation: method, signal });
 
   if (!resp.ok) {
     throw new Error(`RPC HTTP ${resp.status}: ${resp.statusText}`);
@@ -129,12 +130,12 @@ async function fetchBatchRpc<T>(
     params: req.params,
   }));
 
-  const resp = await fetcher(rpcUrl, {
+  const resp = await providerFetch(transportSignal => fetcher(rpcUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(jsonRpcRequests),
-    signal: signal as AbortSignal | undefined,
-  });
+    signal: transportSignal,
+  }), { provider: rpcUrl, operation: 'batch', signal });
 
   if (!resp.ok) {
     throw new Error(`RPC HTTP ${resp.status}: ${resp.statusText}`);

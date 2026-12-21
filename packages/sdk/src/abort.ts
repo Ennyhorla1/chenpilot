@@ -9,6 +9,7 @@
  */
 
 import type { AbortSignalLike } from "./types";
+import { ProviderError } from './providerErrors';
 
 // ─── Abort detection ─────────────────────────────────────────────────────────
 
@@ -28,8 +29,8 @@ export function isAbortError(error: unknown): boolean {
 
   // Axios cancellation (used by stellar-sdk's Horizon client).
   const code = (error as { code?: unknown }).code;
-  if (code === "ERR_CANCELED") return true;
-  if ((error as { __CANCEL__?: unknown }).__CANCEL__ !== undefined) return true;
+  if (code === "ERR_CANCELED" || code === 'ABORT_ERR') return true;
+  if ((error as { __CANCEL__?: unknown }).__CANCEL__ === true) return true;
 
   return false;
 }
@@ -45,11 +46,8 @@ export function createAbortError(
   message = "The operation was aborted",
   cause?: unknown
 ): Error {
-  const err: Error & { cause?: unknown } = new Error(message);
-  err.name = "AbortError";
-  if (cause !== undefined) {
-    err.cause = cause;
-  }
+  const err = new ProviderError('PROVIDER_CANCELLED', { provider: 'sdk', operation: 'request' }, cause);
+  err.message = message;
   return err;
 }
 
@@ -58,7 +56,7 @@ export function createAbortError(
  */
 export function throwIfAborted(signal?: AbortSignalLike): void {
   if (signal?.aborted) {
-    throw createAbortError();
+    throw createAbortError(undefined, (signal as { reason?: unknown }).reason);
   }
 }
 

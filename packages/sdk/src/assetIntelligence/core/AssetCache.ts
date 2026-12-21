@@ -66,6 +66,7 @@ export class AssetCache {
   private remoteSize = 0;
   private remoteKeys = new Set<string>();
   private remoteProvider: RemoteCacheProvider | null;
+  private remoteLookups = new Map<string, Promise<AssetData | null>>();
 
   constructor(config: CacheConfig) {
     validateCacheConfig(config);
@@ -108,6 +109,18 @@ export class AssetCache {
     }
 
     // L3: Remote cache (if configured)
+    const pending = this.remoteLookups.get(key);
+    if (pending) return pending;
+    const lookup = this.readRemote(key);
+    this.remoteLookups.set(key, lookup);
+    try {
+      return await lookup;
+    } finally {
+      if (this.remoteLookups.get(key) === lookup) this.remoteLookups.delete(key);
+    }
+  }
+
+  private async readRemote(key: string): Promise<AssetData | null> {
     if (this.config.remote?.enabled && this.remoteProvider) {
       try {
         const remoteValue = await this.remoteProvider.get(key);

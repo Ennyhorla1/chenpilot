@@ -21,6 +21,7 @@ import {
 import { ErrorCategory, SdkError } from "./errors";
 import { ErrorRegistry, SdkErrorCode } from "./errorRegistry";
 import { HTTP_STATUS_TO_SDK_CODE } from "./errorMapping";
+import { ProviderError, providerFetch } from './providerErrors';
 
 export interface IdempotencyKeyInput {
   namespace: string;
@@ -272,7 +273,7 @@ export class AgentClient {
       const timed = combineSignals(timeoutMs, request.signal);
 
       try {
-        const response = await this.fetchFn(`${this.baseUrl}/query`, {
+        const response = await providerFetch(signal => this.fetchFn(`${this.baseUrl}/query`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -282,8 +283,8 @@ export class AgentClient {
             userId: request.userId,
             query: request.query,
           }),
-          signal: timed.signal as AbortSignalLike,
-        });
+          signal,
+        }), { provider: this.baseUrl, operation: 'query', signal: request.signal, timeoutMs });
 
         if (!response.ok) {
           lastStatusCode = response.status;
@@ -314,6 +315,7 @@ export class AgentClient {
         try {
           parsed = (await response.json()) as QueryEnvelope<T>;
         } catch (parseError) {
+          if (parseError instanceof ProviderError && parseError.code !== 'PROVIDER_FAILURE') throw parseError;
           // A 2xx with an unparseable body is a contract violation by the
           // agent, not a transient network failure: surface AGENT_BAD_RESPONSE
           // immediately instead of retrying.
@@ -332,6 +334,14 @@ export class AgentClient {
           result: parsed.result,
         };
       } catch (error) {
+        if (timed.signal?.aborted && !request.signal?.aborted && isAbortError(error)) {
+          throw new ProviderError('PROVIDER_TIMEOUT', { provider: this.baseUrl, operation: 'query' }, error);
+        }
+        if (error instanceof ProviderError) {
+          if (!error.recoverable || attempts >= maxRetries) throw error;
+          await abortableSleep(retryDelayMs * attempts, request.signal);
+          continue;
+        }
         const isNetwork =
           error instanceof TypeError ||
           (error instanceof Error &&

@@ -4,6 +4,7 @@
  */
 
 import { CompatibilityResult } from '../core/types';
+import { parseAssetCompatibilityMetadata } from './metadataSchema';
 
 export interface VersionRule {
   minVersion: string;
@@ -14,6 +15,16 @@ export interface VersionRule {
 
 export class VersionCompatibility {
   private rules: Map<string, VersionRule>;
+
+  async checkMetadata(component: string, input: unknown): Promise<CompatibilityResult> {
+    const metadata = parseAssetCompatibilityMetadata(input);
+    const declaration = Object.prototype.hasOwnProperty.call(metadata.versions, component)
+      ? metadata.versions[component] : undefined;
+    if (!declaration) return {
+      compatible: false, reasons: [`No version declaration for ${component}`], warnings: [], lastChecked: Date.now(),
+    };
+    return this.checkCompatibility(component, declaration.version, declaration.features);
+  }
 
   constructor() {
     this.rules = new Map();
