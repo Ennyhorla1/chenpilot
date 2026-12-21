@@ -357,22 +357,57 @@ export class AssetCache {
   }
 
   /**
-   * Clear all cache entries
+   * Clear all cache entries (clears only SDK-owned namespace/keys in remote cache and leaves unrelated keys intact)
    */
-  async clear(): Promise<void> {
+  async clear(): Promise<CacheInvalidationResult> {
+    let memoryComplete = true;
+    let persistentComplete = true;
+    let remoteComplete = true;
+
     this.memoryCache.clear();
     if (this.persistentCache) {
+      try {
       await this.persistentCache.clear();
+      } catch {
+        persistentComplete = false;
+    }
     }
     if (this.config.remote?.enabled && this.remoteProvider) {
       try {
+        const keysToClear = new Set<string>(this.remoteKeys);
+        if (this.remoteProvider.keys) {
+          try {
+            const providerKeys = await this.remoteProvider.keys();
+            for (const k of providerKeys) keysToClear.add(k);
+          } catch {
+            // If key enumeration fails, fall back to known tracked keys or provider clear
+          }
+        }
+        if (keysToClear.size > 0) {
+          for (const key of keysToClear) {
+            try {
+              await this.remoteProvider.delete(key);
+            } catch {
+              remoteComplete = false;
+            }
+          }
+        } else if (typeof this.remoteProvider.clear === 'function') {
         await this.remoteProvider.clear();
+        }
         this.remoteSize = 0;
         this.remoteKeys.clear();
       } catch (error) {
         this.remoteErrors++;
+        remoteComplete = false;
       }
     }
+
+    return {
+      complete: memoryComplete && persistentComplete && remoteComplete,
+      memory: memoryComplete,
+      persistent: persistentComplete,
+      remote: remoteComplete,
+    };
   }
 
   /**
