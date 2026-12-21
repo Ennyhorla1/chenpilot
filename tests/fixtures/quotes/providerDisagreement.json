@@ -1,0 +1,488 @@
+{
+  "description": "Regression corpus for disagreements between independent quote providers (e.g. Horizon DEX orderbook vs multiHopPathFinder). Each case replays two PriceQuote-shaped responses through compareQuotes() from src/services/quoteConsensus.ts and asserts the expected consensus outcome. Quotes use the real PriceQuote shape produced by src/services/stellarPrice.service.ts.",
+  "toleranceBpsDefault": 50,
+  "cases": [
+    {
+      "name": "exact_agreement",
+      "description": "Both providers return the identical unit price for XLM->USDC",
+      "providerA": {
+        "name": "horizon_dex",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": 0.12,
+          "amount": 100,
+          "estimatedOutput": 12,
+          "path": ["XLM", "USDC"],
+          "cached": false,
+          "timestamp": 1730000000000,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060000 },
+          "toIssuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
+        }
+      },
+      "providerB": {
+        "name": "path_finder",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": 0.12,
+          "amount": 100,
+          "estimatedOutput": 12,
+          "path": ["XLM", "USDC"],
+          "cached": false,
+          "timestamp": 1730000000500,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060500 },
+          "toIssuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
+          "multiHopAnalysis": { "totalPathsFound": 3, "bestPathHops": 1, "efficiency": 0.98 }
+        }
+      },
+      "expect": { "agrees": true, "reason": "exact_agreement", "divergenceBps": 0 }
+    },
+    {
+      "name": "small_drift_within_tolerance",
+      "description": "Providers differ by ~50 bps (0.12 vs 0.1206) — inside the 50 bps tolerance",
+      "providerA": {
+        "name": "horizon_dex",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": 0.12,
+          "amount": 100,
+          "estimatedOutput": 12,
+          "cached": false,
+          "timestamp": 1730000000000,
+          "validity": { "valid": true, "ageMs": 100, "expiresAt": 1730000060100 },
+          "toIssuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
+        }
+      },
+      "providerB": {
+        "name": "path_finder",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": 0.1206,
+          "amount": 100,
+          "estimatedOutput": 12.06,
+          "cached": false,
+          "timestamp": 1730000000500,
+          "validity": { "valid": true, "ageMs": 200, "expiresAt": 1730000060200 },
+          "toIssuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
+        }
+      },
+      "expect": { "agrees": true, "reason": "within_tolerance", "divergenceBps": 49.9 }
+    },
+    {
+      "name": "large_disagreement",
+      "description": "Providers differ by ~800 bps (0.12 vs 0.13) — far outside tolerance",
+      "providerA": {
+        "name": "horizon_dex",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": 0.12,
+          "amount": 100,
+          "estimatedOutput": 12,
+          "cached": false,
+          "timestamp": 1730000000000,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060000 },
+          "toIssuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
+        }
+      },
+      "providerB": {
+        "name": "path_finder",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": 0.13,
+          "amount": 100,
+          "estimatedOutput": 13,
+          "cached": false,
+          "timestamp": 1730000000500,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060500 },
+          "toIssuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
+        }
+      },
+      "expect": { "agrees": false, "reason": "divergence_exceeded", "divergenceBps": 800 }
+    },
+    {
+      "name": "decimal_precision_divergence",
+      "description": "Same economic price at different decimal precision (0.12 vs 0.12000001) — agrees",
+      "providerA": {
+        "name": "horizon_dex",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": 0.12,
+          "amount": 7,
+          "estimatedOutput": 0.84,
+          "cached": false,
+          "timestamp": 1730000000000,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060000 },
+          "toIssuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
+        }
+      },
+      "providerB": {
+        "name": "path_finder",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": 0.12000001,
+          "amount": 7,
+          "estimatedOutput": 0.84000007,
+          "cached": false,
+          "timestamp": 1730000000500,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060500 },
+          "toIssuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
+        }
+      },
+      "expect": { "agrees": true, "reason": "within_tolerance", "divergenceBps": 0.0008 }
+    },
+    {
+      "name": "one_provider_stale",
+      "description": "Secondary provider's quote is stale; primary is fresh — cannot agree",
+      "providerA": {
+        "name": "horizon_dex",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": 0.12,
+          "amount": 100,
+          "estimatedOutput": 12,
+          "cached": false,
+          "timestamp": 1730000000000,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060000 },
+          "toIssuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
+        }
+      },
+      "providerB": {
+        "name": "secondary_cache",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": 0.12,
+          "amount": 100,
+          "estimatedOutput": 12,
+          "cached": true,
+          "timestamp": 1729999800000,
+          "validity": { "valid": false, "reason": "stale", "ageMs": 200000, "expiresAt": 1730000000000 },
+          "toIssuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
+        }
+      },
+      "expect": { "agrees": false, "reason": "provider_invalid", "invalidSide": "b", "invalidReason": "stale" }
+    },
+    {
+      "name": "one_provider_no_liquidity",
+      "description": "Primary found a path; secondary reports no_liquidity — invalid quote wins",
+      "providerA": {
+        "name": "horizon_dex",
+        "quote": {
+          "fromAsset": "USDT",
+          "toAsset": "XLM",
+          "price": 0.099,
+          "amount": 50,
+          "estimatedOutput": 4.95,
+          "cached": false,
+          "timestamp": 1730000000000,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060000 },
+          "fromIssuer": "GCQTGZQQ5G4PTM2GL7CDIFKUBIPEC52BROAQIAPW53XBRJVN6ZJVTG6V"
+        }
+      },
+      "providerB": {
+        "name": "path_finder",
+        "quote": {
+          "fromAsset": "USDT",
+          "toAsset": "XLM",
+          "price": 0,
+          "amount": 50,
+          "estimatedOutput": 0,
+          "cached": false,
+          "timestamp": 1730000000500,
+          "validity": { "valid": false, "reason": "no_liquidity", "ageMs": 0, "expiresAt": 1730000060500 },
+          "fromIssuer": "GCQTGZQQ5G4PTM2GL7CDIFKUBIPEC52BROAQIAPW53XBRJVN6ZJVTG6V"
+        }
+      },
+      "expect": { "agrees": false, "reason": "provider_invalid", "invalidSide": "b", "invalidReason": "no_liquidity" }
+    },
+    {
+      "name": "issuer_mismatch_same_code",
+      "description": "Both say USDC but resolved different issuers — different assets sharing a ticker",
+      "providerA": {
+        "name": "horizon_dex",
+        "quote": {
+          "fromAsset": "USDC",
+          "toAsset": "XLM",
+          "price": 8.33,
+          "amount": 10,
+          "estimatedOutput": 83.3,
+          "cached": false,
+          "timestamp": 1730000000000,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060000 },
+          "fromIssuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
+        }
+      },
+      "providerB": {
+        "name": "path_finder",
+        "quote": {
+          "fromAsset": "USDC",
+          "toAsset": "XLM",
+          "price": 8.33,
+          "amount": 10,
+          "estimatedOutput": 83.3,
+          "cached": false,
+          "timestamp": 1730000000500,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060500 },
+          "fromIssuer": "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF"
+        }
+      },
+      "expect": { "agrees": false, "reason": "issuer_mismatch" }
+    },
+    {
+      "name": "asset_mismatch_different_pair",
+      "description": "Providers priced different destination assets (USDC vs USDT) — not comparable",
+      "providerA": {
+        "name": "horizon_dex",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": 0.12,
+          "amount": 100,
+          "estimatedOutput": 12,
+          "cached": false,
+          "timestamp": 1730000000000,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060000 },
+          "toIssuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
+        }
+      },
+      "providerB": {
+        "name": "path_finder",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDT",
+          "price": 0.12,
+          "amount": 100,
+          "estimatedOutput": 12,
+          "cached": false,
+          "timestamp": 1730000000500,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060500 },
+          "toIssuer": "GCQTGZQQ5G4PTM2GL7CDIFKUBIPEC52BROAQIAPW53XBRJVN6ZJVTG6V"
+        }
+      },
+      "expect": { "agrees": false, "reason": "asset_mismatch" }
+    },
+    {
+      "name": "missing_fields",
+      "description": "Secondary provider returned a malformed quote missing price and validity",
+      "providerA": {
+        "name": "horizon_dex",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": 0.12,
+          "amount": 100,
+          "estimatedOutput": 12,
+          "cached": false,
+          "timestamp": 1730000000000,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060000 }
+        }
+      },
+      "providerB": {
+        "name": "path_finder",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "amount": 100,
+          "estimatedOutput": 12,
+          "cached": false,
+          "timestamp": 1730000000500
+        }
+      },
+      "expect": { "agrees": false, "reason": "missing_fields" }
+    },
+    {
+      "name": "nan_price_rejected",
+      "description": "Primary provider returned NaN price (serialized as __NaN__ sentinel) — rejected",
+      "providerA": {
+        "name": "horizon_dex",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": "__NaN__",
+          "amount": 100,
+          "estimatedOutput": 12,
+          "cached": false,
+          "timestamp": 1730000000000,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060000 }
+        }
+      },
+      "providerB": {
+        "name": "path_finder",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": 0.12,
+          "amount": 100,
+          "estimatedOutput": 12,
+          "cached": false,
+          "timestamp": 1730000000500,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060500 }
+        }
+      },
+      "expect": { "agrees": false, "reason": "invalid_price" }
+    },
+    {
+      "name": "infinite_price_rejected",
+      "description": "Secondary provider overflowed to Infinity (1e999) — rejected",
+      "providerA": {
+        "name": "horizon_dex",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": 0.12,
+          "amount": 100,
+          "estimatedOutput": 12,
+          "cached": false,
+          "timestamp": 1730000000000,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060000 }
+        }
+      },
+      "providerB": {
+        "name": "path_finder",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": 1e999,
+          "amount": 100,
+          "estimatedOutput": 12,
+          "cached": false,
+          "timestamp": 1730000000500,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060500 }
+        }
+      },
+      "expect": { "agrees": false, "reason": "invalid_price" }
+    },
+    {
+      "name": "zero_amount_rejected",
+      "description": "Both providers quote a zero amount — amount is not usable",
+      "providerA": {
+        "name": "horizon_dex",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": 0.12,
+          "amount": 0,
+          "estimatedOutput": 0,
+          "cached": false,
+          "timestamp": 1730000000000,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060000 }
+        }
+      },
+      "providerB": {
+        "name": "path_finder",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": 0.12,
+          "amount": 0,
+          "estimatedOutput": 0,
+          "cached": false,
+          "timestamp": 1730000000500,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060500 }
+        }
+      },
+      "expect": { "agrees": false, "reason": "invalid_amount" }
+    },
+    {
+      "name": "negative_price_rejected",
+      "description": "Negative unit price from a broken provider — rejected even if the other side matches",
+      "providerA": {
+        "name": "horizon_dex",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": -0.12,
+          "amount": 100,
+          "estimatedOutput": -12,
+          "cached": false,
+          "timestamp": 1730000000000,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060000 }
+        }
+      },
+      "providerB": {
+        "name": "path_finder",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": -0.12,
+          "amount": 100,
+          "estimatedOutput": -12,
+          "cached": false,
+          "timestamp": 1730000000500,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060500 }
+        }
+      },
+      "expect": { "agrees": false, "reason": "invalid_price" }
+    },
+    {
+      "name": "zero_price_rejected",
+      "description": "Zero unit price marked valid — carries no price information, rejected",
+      "providerA": {
+        "name": "horizon_dex",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": 0,
+          "amount": 100,
+          "estimatedOutput": 0,
+          "cached": false,
+          "timestamp": 1730000000000,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060000 }
+        }
+      },
+      "providerB": {
+        "name": "path_finder",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": 0,
+          "amount": 100,
+          "estimatedOutput": 0,
+          "cached": false,
+          "timestamp": 1730000000500,
+          "validity": { "valid": true, "ageMs": 0, "expiresAt": 1730000060500 }
+        }
+      },
+      "expect": { "agrees": false, "reason": "invalid_price" }
+    },
+    {
+      "name": "both_providers_invalid",
+      "description": "Both providers report invalid quotes — primary fetch_error reported first",
+      "providerA": {
+        "name": "horizon_dex",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": 0,
+          "amount": 100,
+          "estimatedOutput": 0,
+          "cached": false,
+          "timestamp": 1730000000000,
+          "validity": { "valid": false, "reason": "fetch_error", "ageMs": 0, "expiresAt": 1730000060000 }
+        }
+      },
+      "providerB": {
+        "name": "path_finder",
+        "quote": {
+          "fromAsset": "XLM",
+          "toAsset": "USDC",
+          "price": 0,
+          "amount": 100,
+          "estimatedOutput": 0,
+          "cached": false,
+          "timestamp": 1730000000500,
+          "validity": { "valid": false, "reason": "no_liquidity", "ageMs": 0, "expiresAt": 1730000060500 }
+        }
+      },
+      "expect": { "agrees": false, "reason": "provider_invalid", "invalidSide": "a", "invalidReason": "fetch_error" }
+    }
+  ]
+}

@@ -7,6 +7,7 @@ import { HashedPlan, planHashService } from "./planHash";
 import {
   toolAuthorizationService,
   ToolAuthority,
+  HIGH_RISK_ACTIONS,
 } from "../policy/ToolAuthorizationService";
 import { TrustLevel, ContextProvenance } from "../context/TrustZone";
 import { AgentContextBuilder } from "../context/AgentContextBuilder";

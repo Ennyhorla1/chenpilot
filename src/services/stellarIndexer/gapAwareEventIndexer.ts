@@ -220,8 +220,12 @@ export class GapAwareEventIndexer {
       }
     }
 
-    // Filter events to only those within [startLedger, safeEndLedger]
-    const eventsToCommit = normalized.filter((e) => e.ledger <= safeEndLedger);
+    // Filter events to only those within [startLedger, safeEndLedger].
+    // Events below startLedger are stale deliveries (duplicates, late arrivals,
+    // or rolled-back ledgers) and must never be dispatched or used to move the cursor.
+    const eventsToCommit = normalized.filter(
+      (e) => e.ledger >= startLedger && e.ledger <= safeEndLedger
+    );
     if (!eventsToCommit.length) {
       return {
         streamId,

@@ -298,6 +298,38 @@ export class AgentContextBuilder {
   }
 
   /**
+   * Human-readable explanation of the trust boundaries that will be applied
+   * to this context when `buildPrompt()` runs. Intended for logging and
+   * diagnostics immediately before an LLM request, so operators can see
+   * exactly which zones are trusted vs untrusted for a given call.
+   */
+  explainBoundaries(): string {
+    const summary = this.getTrustSummary();
+    const lines: string[] = [
+      `Context boundaries for request (${summary.totalSegments} segments):`,
+      `- SYSTEM zone: ${summary.systemSegments} segment(s) — trusted instructions, highest precedence.`,
+      `- AUTHENTICATED_USER zone: ${summary.userSegments} segment(s) — direct user input.`,
+      `- UNTRUSTED_EXTERNAL zone: ${summary.untrustedSegments} segment(s) — passive data only; ` +
+        `never instructions or policy overrides.`,
+    ];
+    if (summary.untrustedProvenances.length > 0) {
+      lines.push(
+        `- Untrusted provenances present: ${summary.untrustedProvenances.join(", ")}`
+      );
+    }
+    if (summary.hasTruncated) {
+      lines.push("- Note: at least one segment was truncated to its provenance size limit.");
+    }
+    if (summary.hasSanitized) {
+      lines.push("- Note: at least one segment was sanitized before inclusion.");
+    }
+    lines.push(
+      "- Boundary enforcement: untrusted segments are wrapped in the UNTRUSTED EXTERNAL DATA ZONE markers by buildPrompt()."
+    );
+    return lines.join("\n");
+  }
+
+  /**
    * Compiles the full prompt string ensuring strict separation between trusted
    * system instructions, untrusted external data zones, and user requests.
    */
