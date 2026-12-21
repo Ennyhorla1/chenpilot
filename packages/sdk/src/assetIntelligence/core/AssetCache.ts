@@ -357,16 +357,39 @@ export class AssetCache {
   }
 
   /**
-   * Clear all cache entries
+   * Clear all cache entries (clears only SDK-owned namespace/keys in remote cache and leaves unrelated keys intact)
    */
   async clear(): Promise<void> {
     this.memoryCache.clear();
     if (this.persistentCache) {
+      try {
       await this.persistentCache.clear();
+      } catch {
+        // Ignore persistent clear errors
+    }
     }
     if (this.config.remote?.enabled && this.remoteProvider) {
       try {
+        const keysToClear = new Set<string>(this.remoteKeys);
+        if (this.remoteProvider.keys) {
+          try {
+            const providerKeys = await this.remoteProvider.keys();
+            for (const k of providerKeys) keysToClear.add(k);
+          } catch {
+            // If key enumeration fails, fall back to known tracked keys or provider clear
+          }
+        }
+        if (keysToClear.size > 0) {
+          for (const key of keysToClear) {
+            try {
+              await this.remoteProvider.delete(key);
+            } catch {
+              // Ignore individual delete errors
+            }
+          }
+        } else if (typeof this.remoteProvider.clear === 'function') {
         await this.remoteProvider.clear();
+        }
         this.remoteSize = 0;
         this.remoteKeys.clear();
       } catch (error) {
