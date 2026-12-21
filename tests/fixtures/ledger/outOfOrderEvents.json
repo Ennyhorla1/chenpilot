@@ -1,0 +1,277 @@
+{
+  "version": 1,
+  "description": "Out-of-order ledger ingestion fixture corpus for the Stellar event indexer. Each scenario models a sequence of RPC event batches (deliveries) replayed through GapAwareEventIndexer, optionally followed by GapRecoveryPipeline backfill. Raw events match StellarSdk.SorobanRpc.Api.EventResponse shape consumed by EventNormalizer.normalizeSorobanEvent.",
+  "scenarios": [
+    {
+      "name": "inOrderControl",
+      "description": "Control: strictly in-order contiguous batches. Cursor must advance monotonically with zero gaps and zero deduplication.",
+      "streamId": "fx-in-order",
+      "defaultStartLedger": 100,
+      "pageSize": 100,
+      "deliveries": [
+        [
+          { "id": "fx-io-e100a", "type": "contract", "ledger": 100, "ledgerClosedAt": "2026-01-01T00:00:00Z", "contractId": "C-IO", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-io-100a" },
+          { "id": "fx-io-e100b", "type": "contract", "ledger": 100, "ledgerClosedAt": "2026-01-01T00:00:00Z", "contractId": "C-IO", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-io-100b" }
+        ],
+        [
+          { "id": "fx-io-e101", "type": "contract", "ledger": 101, "ledgerClosedAt": "2026-01-01T00:00:05Z", "contractId": "C-IO", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-io-101" }
+        ],
+        [
+          { "id": "fx-io-e102a", "type": "contract", "ledger": 102, "ledgerClosedAt": "2026-01-01T00:00:10Z", "contractId": "C-IO", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-io-102a" },
+          { "id": "fx-io-e102b", "type": "contract", "ledger": 102, "ledgerClosedAt": "2026-01-01T00:00:10Z", "contractId": "C-IO", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-io-102b" },
+          { "id": "fx-io-e102c", "type": "contract", "ledger": 102, "ledgerClosedAt": "2026-01-01T00:00:10Z", "contractId": "C-IO", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-io-102c" }
+        ]
+      ],
+      "expected": {
+        "polls": [
+          { "committedLedger": 100, "detectedGapsCount": 0, "ingestedEventIds": ["fx-io-e100a", "fx-io-e100b"] },
+          { "committedLedger": 101, "detectedGapsCount": 0, "ingestedEventIds": ["fx-io-e101"] },
+          { "committedLedger": 102, "detectedGapsCount": 0, "ingestedEventIds": ["fx-io-e102a", "fx-io-e102b", "fx-io-e102c"] }
+        ],
+        "gapsAfterPolls": [],
+        "finalCursor": 102,
+        "dispatchedEventIds": ["fx-io-e100a", "fx-io-e100b", "fx-io-e101", "fx-io-e102a", "fx-io-e102b", "fx-io-e102c"],
+        "deduplicatedCount": 0
+      }
+    },
+    {
+      "name": "singleGapThenFill",
+      "description": "Single gap: batch arrives at ledger 105 while cursor expects 101. Ledgers 101-104 are quarantined (not silently applied), cursor halts at 100, then GapRecoveryPipeline backfills the gap in order and live ingestion resumes.",
+      "streamId": "fx-single-gap",
+      "initialCursorLedger": 100,
+      "pageSize": 100,
+      "deliveries": [
+        [
+          { "id": "fx-sg-e105", "type": "contract", "ledger": 105, "ledgerClosedAt": "2026-01-01T00:00:20Z", "contractId": "C-SG", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-sg-105" }
+        ]
+      ],
+      "recoveryEvents": [
+        { "id": "fx-sg-e101", "type": "contract", "ledger": 101, "ledgerClosedAt": "2026-01-01T00:00:00Z", "contractId": "C-SG", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-sg-101" },
+        { "id": "fx-sg-e102", "type": "contract", "ledger": 102, "ledgerClosedAt": "2026-01-01T00:00:05Z", "contractId": "C-SG", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-sg-102" },
+        { "id": "fx-sg-e103", "type": "contract", "ledger": 103, "ledgerClosedAt": "2026-01-01T00:00:10Z", "contractId": "C-SG", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-sg-103" },
+        { "id": "fx-sg-e104", "type": "contract", "ledger": 104, "ledgerClosedAt": "2026-01-01T00:00:15Z", "contractId": "C-SG", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-sg-104" }
+      ],
+      "postRecoveryDeliveries": [
+        [
+          { "id": "fx-sg-e105", "type": "contract", "ledger": 105, "ledgerClosedAt": "2026-01-01T00:00:20Z", "contractId": "C-SG", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-sg-105" },
+          { "id": "fx-sg-e106", "type": "contract", "ledger": 106, "ledgerClosedAt": "2026-01-01T00:00:25Z", "contractId": "C-SG", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-sg-106" }
+        ]
+      ],
+      "expected": {
+        "polls": [
+          { "committedLedger": 100, "detectedGapsCount": 1, "ingestedEventIds": [] },
+          { "committedLedger": 106, "detectedGapsCount": 0, "ingestedEventIds": ["fx-sg-e105", "fx-sg-e106"] }
+        ],
+        "gapsAfterPolls": [[101, 104]],
+        "recovery": { "resolvedGapRanges": [[101, 104]], "totalEventsIngested": 4, "newContiguousLedger": 104 },
+        "finalCursor": 106,
+        "dispatchedEventIds": ["fx-sg-e101", "fx-sg-e102", "fx-sg-e103", "fx-sg-e104", "fx-sg-e105", "fx-sg-e106"],
+        "deduplicatedCount": 0
+      }
+    },
+    {
+      "name": "multipleOverlappingGaps",
+      "description": "Two overlapping quarantined gaps ([101-102] and [101-104]) produced by successive out-of-order deliveries while the cursor is blocked. Recovery drains them in ledger order; shared ledgers are deduplicated.",
+      "streamId": "fx-overlap",
+      "initialCursorLedger": 100,
+      "pageSize": 100,
+      "deliveries": [
+        [
+          { "id": "fx-ov-e103", "type": "contract", "ledger": 103, "ledgerClosedAt": "2026-01-01T00:00:10Z", "contractId": "C-OV", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-ov-103" }
+        ],
+        [
+          { "id": "fx-ov-e105", "type": "contract", "ledger": 105, "ledgerClosedAt": "2026-01-01T00:00:20Z", "contractId": "C-OV", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-ov-105" }
+        ]
+      ],
+      "recoveryEvents": [
+        { "id": "fx-ov-e101", "type": "contract", "ledger": 101, "ledgerClosedAt": "2026-01-01T00:00:00Z", "contractId": "C-OV", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-ov-101" },
+        { "id": "fx-ov-e102", "type": "contract", "ledger": 102, "ledgerClosedAt": "2026-01-01T00:00:05Z", "contractId": "C-OV", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-ov-102" },
+        { "id": "fx-ov-e103", "type": "contract", "ledger": 103, "ledgerClosedAt": "2026-01-01T00:00:10Z", "contractId": "C-OV", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-ov-103" },
+        { "id": "fx-ov-e104", "type": "contract", "ledger": 104, "ledgerClosedAt": "2026-01-01T00:00:15Z", "contractId": "C-OV", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-ov-104" }
+      ],
+      "postRecoveryDeliveries": [
+        [
+          { "id": "fx-ov-e105", "type": "contract", "ledger": 105, "ledgerClosedAt": "2026-01-01T00:00:20Z", "contractId": "C-OV", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-ov-105" },
+          { "id": "fx-ov-e106", "type": "contract", "ledger": 106, "ledgerClosedAt": "2026-01-01T00:00:25Z", "contractId": "C-OV", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-ov-106" }
+        ]
+      ],
+      "expected": {
+        "polls": [
+          { "committedLedger": 100, "detectedGapsCount": 1, "ingestedEventIds": [] },
+          { "committedLedger": 100, "detectedGapsCount": 1, "ingestedEventIds": [] },
+          { "committedLedger": 106, "detectedGapsCount": 0, "ingestedEventIds": ["fx-ov-e105", "fx-ov-e106"] }
+        ],
+        "gapsAfterPolls": [[101, 102], [101, 104]],
+        "recovery": { "resolvedGapRanges": [[101, 102], [101, 104]], "totalEventsIngested": 4, "newContiguousLedger": 104 },
+        "finalCursor": 106,
+        "dispatchedEventIds": ["fx-ov-e101", "fx-ov-e102", "fx-ov-e103", "fx-ov-e104", "fx-ov-e105", "fx-ov-e106"],
+        "deduplicatedCount": 2
+      }
+    },
+    {
+      "name": "duplicateDeliveries",
+      "description": "Duplicate deliveries: an entire committed batch is redelivered (stale ledgers are ignored before dispatch), and a single batch contains an intra-batch duplicate event id (deduplicated by DeduplicatingDispatcher).",
+      "streamId": "fx-dupes",
+      "initialCursorLedger": 100,
+      "pageSize": 100,
+      "deliveries": [
+        [
+          { "id": "fx-du-e101a", "type": "contract", "ledger": 101, "ledgerClosedAt": "2026-01-01T00:00:00Z", "contractId": "C-DU", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-du-101a" },
+          { "id": "fx-du-e101b", "type": "contract", "ledger": 101, "ledgerClosedAt": "2026-01-01T00:00:00Z", "contractId": "C-DU", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-du-101b" }
+        ],
+        [
+          { "id": "fx-du-e101a", "type": "contract", "ledger": 101, "ledgerClosedAt": "2026-01-01T00:00:00Z", "contractId": "C-DU", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-du-101a" },
+          { "id": "fx-du-e101b", "type": "contract", "ledger": 101, "ledgerClosedAt": "2026-01-01T00:00:00Z", "contractId": "C-DU", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-du-101b" }
+        ],
+        [
+          { "id": "fx-du-e102a", "type": "contract", "ledger": 102, "ledgerClosedAt": "2026-01-01T00:00:05Z", "contractId": "C-DU", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-du-102a" },
+          { "id": "fx-du-e102a", "type": "contract", "ledger": 102, "ledgerClosedAt": "2026-01-01T00:00:05Z", "contractId": "C-DU", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-du-102a" },
+          { "id": "fx-du-e102b", "type": "contract", "ledger": 102, "ledgerClosedAt": "2026-01-01T00:00:05Z", "contractId": "C-DU", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-du-102b" }
+        ]
+      ],
+      "expected": {
+        "polls": [
+          { "committedLedger": 101, "detectedGapsCount": 0, "ingestedEventIds": ["fx-du-e101a", "fx-du-e101b"] },
+          { "committedLedger": 101, "detectedGapsCount": 0, "ingestedEventIds": [] },
+          { "committedLedger": 102, "detectedGapsCount": 0, "ingestedEventIds": ["fx-du-e102a", "fx-du-e102a", "fx-du-e102b"] }
+        ],
+        "gapsAfterPolls": [],
+        "finalCursor": 102,
+        "dispatchedEventIds": ["fx-du-e101a", "fx-du-e101b", "fx-du-e102a", "fx-du-e102b"],
+        "deduplicatedCount": 1
+      }
+    },
+    {
+      "name": "lateArrivalAfterLaterSequence",
+      "description": "Late arrival: after ledgers through 105 are committed, a batch covering already-committed ledgers 104-105 arrives. It must be dropped (stale ledgers filtered before dispatch) without regressing the cursor or re-firing side effects.",
+      "streamId": "fx-late",
+      "initialCursorLedger": 100,
+      "pageSize": 100,
+      "deliveries": [
+        [
+          { "id": "fx-la-e101", "type": "contract", "ledger": 101, "ledgerClosedAt": "2026-01-01T00:00:00Z", "contractId": "C-LA", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-la-101" },
+          { "id": "fx-la-e102", "type": "contract", "ledger": 102, "ledgerClosedAt": "2026-01-01T00:00:05Z", "contractId": "C-LA", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-la-102" }
+        ],
+        [
+          { "id": "fx-la-e103", "type": "contract", "ledger": 103, "ledgerClosedAt": "2026-01-01T00:00:10Z", "contractId": "C-LA", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-la-103" },
+          { "id": "fx-la-e104", "type": "contract", "ledger": 104, "ledgerClosedAt": "2026-01-01T00:00:15Z", "contractId": "C-LA", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-la-104" },
+          { "id": "fx-la-e105", "type": "contract", "ledger": 105, "ledgerClosedAt": "2026-01-01T00:00:20Z", "contractId": "C-LA", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-la-105" }
+        ],
+        [
+          { "id": "fx-la-e104", "type": "contract", "ledger": 104, "ledgerClosedAt": "2026-01-01T00:00:15Z", "contractId": "C-LA", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-la-104" },
+          { "id": "fx-la-e105", "type": "contract", "ledger": 105, "ledgerClosedAt": "2026-01-01T00:00:20Z", "contractId": "C-LA", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-la-105" }
+        ]
+      ],
+      "expected": {
+        "polls": [
+          { "committedLedger": 102, "detectedGapsCount": 0, "ingestedEventIds": ["fx-la-e101", "fx-la-e102"] },
+          { "committedLedger": 105, "detectedGapsCount": 0, "ingestedEventIds": ["fx-la-e103", "fx-la-e104", "fx-la-e105"] },
+          { "committedLedger": 105, "detectedGapsCount": 0, "ingestedEventIds": [] }
+        ],
+        "gapsAfterPolls": [],
+        "finalCursor": 105,
+        "dispatchedEventIds": ["fx-la-e101", "fx-la-e102", "fx-la-e103", "fx-la-e104", "fx-la-e105"],
+        "deduplicatedCount": 0
+      }
+    },
+    {
+      "name": "ledgerRollbackReorg",
+      "description": "Ledger rollback/reorg: cursor committed at 105, then a batch arrives covering rolled-back ledgers 103-104 with new event ids (sequence decreases). The indexer has no reorg awareness, so per design the stale batch is ignored: no dispatch, no gap quarantine, cursor never regresses below 105. Live ingestion resumes normally at 106.",
+      "streamId": "fx-reorg",
+      "initialCursorLedger": 105,
+      "pageSize": 100,
+      "deliveries": [
+        [
+          { "id": "fx-ro-e103r", "type": "contract", "ledger": 103, "ledgerClosedAt": "2026-01-01T00:00:10Z", "contractId": "C-RO", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-ro-103r" },
+          { "id": "fx-ro-e104r", "type": "contract", "ledger": 104, "ledgerClosedAt": "2026-01-01T00:00:15Z", "contractId": "C-RO", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-ro-104r" }
+        ],
+        [
+          { "id": "fx-ro-e106", "type": "contract", "ledger": 106, "ledgerClosedAt": "2026-01-01T00:00:25Z", "contractId": "C-RO", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-ro-106" }
+        ]
+      ],
+      "expected": {
+        "polls": [
+          { "committedLedger": 105, "detectedGapsCount": 0, "ingestedEventIds": [] },
+          { "committedLedger": 106, "detectedGapsCount": 0, "ingestedEventIds": ["fx-ro-e106"] }
+        ],
+        "gapsAfterPolls": [],
+        "finalCursor": 106,
+        "dispatchedEventIds": ["fx-ro-e106"],
+        "deduplicatedCount": 0
+      }
+    },
+    {
+      "name": "hugeLedgerJumpQuarantined",
+      "description": "Boundary: massive discontinuity. Cursor at 100, next batch starts at ledger 900. The entire range [101-899] is quarantined as one gap and the cursor halts; nothing is applied.",
+      "streamId": "fx-huge-jump",
+      "initialCursorLedger": 100,
+      "pageSize": 100,
+      "deliveries": [
+        [
+          { "id": "fx-hj-e900", "type": "contract", "ledger": 900, "ledgerClosedAt": "2026-01-01T01:00:00Z", "contractId": "C-HJ", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-hj-900" }
+        ]
+      ],
+      "expected": {
+        "polls": [
+          { "committedLedger": 100, "detectedGapsCount": 1, "ingestedEventIds": [] }
+        ],
+        "gapsAfterPolls": [[101, 899]],
+        "remainingActiveGaps": [[101, 899]],
+        "finalCursor": 100,
+        "dispatchedEventIds": [],
+        "deduplicatedCount": 0
+      }
+    },
+    {
+      "name": "firstEventNotSeqOne",
+      "description": "Boundary: stream bootstrap does not start at ledger 1. With no cursor and defaultStartLedger=500, an empty first poll is a no-op, then a batch beginning at ledger 500 commits contiguously.",
+      "streamId": "fx-bootstrap",
+      "defaultStartLedger": 500,
+      "pageSize": 100,
+      "deliveries": [
+        [],
+        [
+          { "id": "fx-bs-e500", "type": "contract", "ledger": 500, "ledgerClosedAt": "2026-01-01T00:00:00Z", "contractId": "C-BS", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-bs-500" },
+          { "id": "fx-bs-e501", "type": "contract", "ledger": 501, "ledgerClosedAt": "2026-01-01T00:00:05Z", "contractId": "C-BS", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-bs-501" }
+        ]
+      ],
+      "expected": {
+        "polls": [
+          { "committedLedger": 499, "detectedGapsCount": 0, "ingestedEventIds": [] },
+          { "committedLedger": 501, "detectedGapsCount": 0, "ingestedEventIds": ["fx-bs-e500", "fx-bs-e501"] }
+        ],
+        "gapsAfterPolls": [],
+        "finalCursor": 501,
+        "dispatchedEventIds": ["fx-bs-e500", "fx-bs-e501"],
+        "deduplicatedCount": 0
+      }
+    },
+    {
+      "name": "emptyLedgerGapRecovery",
+      "description": "Boundary: a quarantined gap consisting entirely of empty ledgers (no events). Recovery resolves the gap with zero dispatched events and still advances the contiguous cursor across the empty range.",
+      "streamId": "fx-empty-gap",
+      "initialCursorLedger": 109,
+      "pageSize": 100,
+      "deliveries": [],
+      "preQuarantinedGaps": [
+        { "fromLedger": 110, "toLedger": 112, "failureReason": "Ledgers contained no contract events during outage window" }
+      ],
+      "recoveryEvents": [],
+      "postRecoveryDeliveries": [
+        [
+          { "id": "fx-eg-e113", "type": "contract", "ledger": 113, "ledgerClosedAt": "2026-01-01T00:00:20Z", "contractId": "C-EG", "topic": [], "value": {}, "inSuccessfulContractCall": true, "txHash": "tx-eg-113" }
+        ]
+      ],
+      "expected": {
+        "polls": [
+          { "committedLedger": 113, "detectedGapsCount": 0, "ingestedEventIds": ["fx-eg-e113"] }
+        ],
+        "gapsAfterPolls": [[110, 112]],
+        "recovery": { "resolvedGapRanges": [[110, 112]], "totalEventsIngested": 0, "newContiguousLedger": 112 },
+        "finalCursor": 113,
+        "dispatchedEventIds": ["fx-eg-e113"],
+        "deduplicatedCount": 0
+      }
+    }
+  ]
+}

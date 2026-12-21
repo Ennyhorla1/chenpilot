@@ -81,6 +81,19 @@ export class CapabilityManager {
   }
 
   /**
+   * Defensive copy of a grant for authoritative server-side state.
+   * Prevents callers mutating the returned grant object (e.g. resetting
+   * usedCalls) from corrupting replay/consumption tracking.
+   */
+  private snapshotGrant(grant: CapabilityGrant): CapabilityGrant {
+    return {
+      ...grant,
+      allowedActions: [...grant.allowedActions],
+      assetLimits: grant.assetLimits ? { ...grant.assetLimits } : undefined,
+    };
+  }
+
+  /**
    * Issue a new root or task-level capability grant
    */
   issueGrant(params: IssueGrantParams): CapabilityGrant {
@@ -115,7 +128,9 @@ export class CapabilityManager {
       signature,
     };
 
-    this.activeGrants.set(grantId, grant);
+    // Store a defensive copy: the authoritative replay counter (usedCalls) must
+    // not be mutable through the caller-held grant object.
+    this.activeGrants.set(grantId, this.snapshotGrant(grant));
     logger.debug("Issued capability grant", {
       grantId,
       planId: grant.planId,
@@ -276,7 +291,7 @@ export class CapabilityManager {
       signature,
     };
 
-    this.activeGrants.set(grantId, grant);
+    this.activeGrants.set(grantId, this.snapshotGrant(grant));
     logger.debug("Attenuated capability grant created", {
       grantId,
       parentId: parentGrant.grantId,
@@ -356,12 +371,18 @@ export class CapabilityManager {
 
     // 5. Cross-plan replay protection
     if (context.planId) {
-      const isPlanMatch =
+      const planIdMatch =
         grant.planId === context.planId ||
-        grant.subPlanId === context.planId ||
-        (context.subPlanId && grant.subPlanId === context.subPlanId);
+        grant.subPlanId === context.planId;
+      // When both sides carry a sub-plan binding they must agree — a grant
+      // issued for sub-plan A must not validate under sibling sub-plan B even
+      // when the root planId matches.
+      const subPlanCompatible =
+        !context.subPlanId ||
+        !grant.subPlanId ||
+        grant.subPlanId === context.subPlanId;
 
-      if (!isPlanMatch) {
+      if (!planIdMatch || !subPlanCompatible) {
         return {
           valid: false,
           error: `Cross-plan replay attack: Grant bound to plan '${grant.planId}'${grant.subPlanId ? ` (sub-plan '${grant.subPlanId}')` : ""} cannot be used in plan '${context.planId}'`,

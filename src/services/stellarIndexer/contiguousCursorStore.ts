@@ -97,6 +97,22 @@ export class ContiguousCursorStore {
     const current = await this.get(streamId);
     const expectedStartLedger = current ? current.lastContiguousLedger + 1 : evidence.startLedger;
 
+    // 1b. Reject cursor regression: the contiguous cursor is monotonic and must
+    // never move backwards (out-of-order / reorg batches are dropped upstream).
+    if (current && targetLedger < current.lastContiguousLedger) {
+      logWarn("[ContiguousCursorStore] Cursor regression rejected", {
+        streamId,
+        currentLedger: current.lastContiguousLedger,
+        targetLedger,
+      });
+      throw new LedgerDiscontinuityError(
+        streamId,
+        current.lastContiguousLedger,
+        targetLedger,
+        `Cursor regression rejected in stream '${streamId}': cannot move contiguous cursor backwards from ${current.lastContiguousLedger} to ${targetLedger}`
+      );
+    }
+
     // 2. Validate ledger continuity
     if (evidence.startLedger > expectedStartLedger) {
       const gapFrom = expectedStartLedger;

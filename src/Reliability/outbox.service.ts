@@ -240,11 +240,24 @@ export class OutboxService {
         await this.dispatchEvent(event);
         dispatched++;
       } catch (err) {
+        const error = err as Error;
         logger.error("Outbox dispatch failed", {
           eventId: event.eventId,
           eventType: event.eventType,
-          error: (err as Error).message,
+          error: error.message,
         });
+        // Schedule a retry so the event is not retried immediately forever
+        // and maxRetries/failed-state semantics are honoured. If the failure
+        // happened after handlers ran but before the ack (markDispatched),
+        // the row stays pending and consumers deduplicate by stable eventId.
+        try {
+          await this.scheduleRetry(event, error);
+        } catch (retryErr) {
+          logger.error("Outbox retry scheduling failed", {
+            eventId: event.eventId,
+            error: (retryErr as Error).message,
+          });
+        }
       }
     }
 

@@ -10,6 +10,7 @@ import {
   securityAuditor,
   SecurityEventType,
 } from "../../Security/promptIsolation/SecurityAuditor";
+import { assetRevocationService } from "../../Security/assetRevocation.service";
 import logger from "../../config/logger";
 
 export interface PolicyContext {

@@ -129,7 +129,9 @@ export class GapRecoveryPipeline {
         await this.quarantineStore.resolveGap(gap.gapId);
         resolvedGaps.push(gap.gapId);
 
-        // Update contiguous cursor if the resolved gap connects to the current contiguous boundary
+        // Update contiguous cursor if the resolved gap connects to the current contiguous boundary.
+        // A blocked advance (e.g. another still-active overlapping gap) must NOT fail the gap:
+        // the backfill itself succeeded and the cursor will advance once overlapping gaps resolve.
         const currentCursor = await this.cursorStore.get(streamId);
         const lastContiguous = currentCursor ? currentCursor.lastContiguousLedger : 0;
 
@@ -147,13 +149,22 @@ export class GapRecoveryPipeline {
           };
 
           const lastEvent = gapEvents[gapEvents.length - 1];
-          await this.cursorStore.advanceWithEvidence(
-            streamId,
-            gap.toLedger,
-            evidence,
-            lastEvent?.id,
-            lastEvent?.ledgerClosedAt
-          );
+          try {
+            await this.cursorStore.advanceWithEvidence(
+              streamId,
+              gap.toLedger,
+              evidence,
+              lastEvent?.id,
+              lastEvent?.ledgerClosedAt
+            );
+          } catch (advanceErr) {
+            logWarn("[GapRecoveryPipeline] Gap resolved but cursor advance deferred", {
+              gapId: gap.gapId,
+              streamId,
+              targetLedger: gap.toLedger,
+              error: advanceErr instanceof Error ? advanceErr.message : String(advanceErr),
+            });
+          }
         }
       } catch (err) {
         const errorMsg = err instanceof Error ? err.message : String(err);
