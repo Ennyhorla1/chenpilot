@@ -3,7 +3,6 @@
  */
 
 import {
-  combineSignals,
   throwIfAborted,
   abortableSleep,
   isAbortError,
@@ -11,6 +10,7 @@ import {
 import type { AbortSignalLike } from "./types";
 import { providerUnavailableError, providerRequestError, SdkError } from "./errors";
 import { ConcurrencyLimiter } from "./concurrencyLimiter";
+import { normalizeProviderError, providerFetch, ProviderError } from './providerErrors';
 
 export interface RetryConfig {
   maxAttempts?: number;
@@ -194,19 +194,15 @@ export class HorizonClient {
         
         // Don't start a new attempt if deadline already exceeded
         if (remaining <= 0) {
-          throw providerUnavailableError(
-            `Request deadline exceeded after ${elapsed}ms`,
-            { elapsedMs: elapsed }
-          );
+          throw new ProviderError('PROVIDER_TIMEOUT', { provider: this.baseUrl, operation: 'getAccountOffers' });
         }
         attemptTimeout = remaining;
       }
 
-      const combined = combineSignals(attemptTimeout, options?.signal);
       try {
-        throwIfAborted(combined.signal);
-        const response = await this.boundedFetch(url, {
-          signal: combined.signal as AbortSignal | undefined,
+        const response = await providerFetch(signal => this.boundedFetch(url, { signal }), {
+          provider: this.baseUrl, operation: 'getAccountOffers',
+          signal: options?.signal, timeoutMs: attemptTimeout,
         });
 
         if (!response.ok) {
@@ -218,7 +214,6 @@ export class HorizonClient {
             lastError = providerUnavailableError(message, {
               httpStatus: response.status,
             });
-            combined.cleanup();
 
             // Calculate backoff delay for next retry
             if (attempt < this.retryConfig.maxAttempts - 1) {
@@ -232,10 +227,7 @@ export class HorizonClient {
                 const elapsed = Date.now() - requestStartTime;
                 const remaining = totalDeadline - elapsed;
                 if (remaining < delay) {
-                  throw providerUnavailableError(
-                    "Request deadline exceeded during retry backoff",
-                    { elapsedMs: elapsed }
-                  );
+                  throw new ProviderError('PROVIDER_TIMEOUT', { provider: this.baseUrl, operation: 'getAccountOffers' });
                 }
               }
 
@@ -269,14 +261,12 @@ export class HorizonClient {
 
         const records = data._embedded?.records ?? data.records ?? [];
 
-        combined.cleanup();
         return {
           records,
           nextCursor,
           prevCursor,
         };
       } catch (error) {
-        combined.cleanup();
         
         // Re-throw abort errors immediately without retry. Use the shared
         // detector so every cancellation shape (DOM/Node AbortError, axios
@@ -296,10 +286,7 @@ export class HorizonClient {
         lastError =
           error instanceof SdkError
             ? error
-            : providerUnavailableError(
-                error instanceof Error ? error.message : String(error),
-                { cause: error }
-              );
+            : normalizeProviderError(error, { provider: this.baseUrl, operation: 'getAccountOffers' });
         
         // Only retry if we haven't exhausted attempts
         if (attempt < this.retryConfig.maxAttempts - 1) {
@@ -313,10 +300,7 @@ export class HorizonClient {
             const elapsed = Date.now() - requestStartTime;
             const remaining = totalDeadline - elapsed;
             if (remaining < delay) {
-              throw providerUnavailableError(
-                "Request deadline exceeded during retry backoff",
-                { elapsedMs: elapsed }
-              );
+              throw new ProviderError('PROVIDER_TIMEOUT', { provider: this.baseUrl, operation: 'getAccountOffers' });
             }
           }
 

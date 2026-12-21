@@ -1,0 +1,7 @@
+{
+  "schemaVersion": "1.0.0",
+  "networks": ["public", "testnet"],
+  "versions": {
+    "sdk": { "version": "2.1.0", "features": ["soroban_support", "asset_intelligence"] }
+  }
+}

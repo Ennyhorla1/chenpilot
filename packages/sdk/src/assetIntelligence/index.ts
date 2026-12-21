@@ -26,5 +26,6 @@ export { CachePolicy, EvictionPolicy } from './cache/CachePolicy';
 export { AssetValidator } from './compatibility/AssetValidator';
 export { NetworkCompatibility } from './compatibility/NetworkCompatibility';
 export { VersionCompatibility } from './compatibility/VersionCompatibility';
+export * from './compatibility/metadataSchema';
 
 export { AssetCacheAdapter, MetadataManagerAdapter, createMigrationAdapters, MIGRATION_GUIDE } from './MigrationAdapter';

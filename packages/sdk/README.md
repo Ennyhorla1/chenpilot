@@ -337,11 +337,29 @@ structured `error.details`. Agent failures surface as `AgentRequestError` with
 a **registered** code (e.g. `AGENT_SESSION_EXPIRED`, `TRANSPORT_ERROR`,
 `RATE_LIMITED`) rather than ad-hoc `HTTP_<status>` strings; malformed agent
 responses surface as `AgentBadResponseError` with code `AGENT_BAD_RESPONSE`.
-Provider-layer failures from `HorizonClient` follow the same rule:
-`PROVIDER_UNAVAILABLE` (`recoverable: true`) for anything transient — a 5xx,
-a 429, a connection failure, or a deadline running out mid-retry — and
-`PROVIDER_REQUEST_ERROR` (`recoverable: false`) for a 4xx response other
-than 429, where retrying the same request will not help.
+Agent queries, Horizon offer reads, Soroban execution-log reads (including
+batches), ContractClient RPC calls, and Asset Intelligence metadata requests normalize transport failures
+as `ProviderError` (an `SdkError`). Its `cause` retains the original error;
+`details.provider`, `details.operation`, and optional `details.httpStatus`
+retain provider context.
+
+| Code | Recoverable | Meaning |
+| --- | --- | --- |
+| `PROVIDER_TIMEOUT` | true | Request deadline, transport timeout, or HTTP 408/504 |
+| `PROVIDER_CONNECTION_RESET` | true | Connection reset, including nested Node/undici causes |
+| `PROVIDER_RATE_LIMITED` | true | HTTP 429 |
+| `PROVIDER_CANCELLED` | false | Caller cancellation; `name` remains `AbortError` |
+| `PROVIDER_UNAVAILABLE` | true | Other network connection failures |
+| `PROVIDER_FAILURE` | false | Unclassified failure; retry safety is unknown |
+
+Horizon retains `PROVIDER_UNAVAILABLE` for other 5xx responses and
+`PROVIDER_REQUEST_ERROR` for permanent HTTP request failures. Agent malformed
+JSON remains `AGENT_BAD_RESPONSE`. Recoverable transport conditions permit
+retrying reads with backoff; retrying writes still requires idempotency or
+reconciliation. Horizon applies its retry policy to recoverable errors within
+one total deadline. Agent queries apply their retry policy to recoverable
+transport errors using the same idempotency key; ordinary HTTP 5xx responses
+retain their existing retry policy.
 
 ```typescript
 import {
@@ -382,7 +400,7 @@ Every public network method accepts an optional `signal` (any
 `AbortSignalLike`, including a native `AbortController.signal`). When a caller
 cancels, the SDK guarantees a **single, consistent abort contract**:
 
-- Cancellation rejects with an error whose `name === "AbortError"`.
+- Cancellation rejects with `ProviderError`, code `PROVIDER_CANCELLED`, whose `name === "AbortError"`.
 - The error is never retried and never wrapped in an SDK request error such as
   `AgentRequestError`, so `instanceof AgentRequestError` is `false` for aborts.
 - Cancelling before dispatch rejects immediately without touching the network;
@@ -401,7 +419,7 @@ try {
   await client.query({ userId, query: "hello", signal: controller.signal });
 } catch (error) {
   if (isAbortError(error)) {
-    // Caller cancelled (or the request timed out) — not a request failure.
+    // Caller cancelled.
   } else {
     throw error;
   }
@@ -411,8 +429,58 @@ try {
 controller.abort();
 ```
 
-> A timeout is implemented as an internal abort and therefore also surfaces as
-> an `AbortError`; treat timeouts and explicit cancellation the same way.
+Timeouts now use `PROVIDER_TIMEOUT`, distinct from caller cancellation. The
+supported adapters pass a signal to the transport and settle promptly even if
+the transport ignores it. Late results are discarded and late rejections are
+consumed. Cancellation covers response body reads as well as HTTP headers.
+Asset Intelligence read and price methods accept `{ signal, deadlines }`;
+metadata, trust, and compatibility deadlines default to 5,000 ms. Explicit
+deadlines must be finite and greater than zero. Cancelled or timed-out provider
+results do not populate asset caches. Cancelling a caller waiting on a shared
+remote cache lookup does not cancel other callers' lookup.
+
+### Asset compatibility metadata
+
+The published contract is [asset-compatibility.v1.schema.json](schemas/asset-compatibility.v1.schema.json),
+included in the package. `parseAssetCompatibilityMetadata(input)` validates it
+before network/version checks. Required fields are `schemaVersion` (a strict
+`major.minor.patch` string), `networks` (a nonempty unique list of supported
+networks), and `versions` (a nonempty map of component names to `{ version,
+features }`). Component versions use numeric `major.minor.patch`; feature names
+must be nonempty and unique. An empty feature list explicitly declares none.
+
+```typescript
+const metadata = parseAssetCompatibilityMetadata({
+  schemaVersion: '1.0.0',
+  networks: ['testnet'],
+  versions: {
+    sdk: { version: '2.1.0', features: ['soroban_support', 'asset_intelligence'] },
+  },
+  extensions: { 'example.provider': { region: 'eu' } },
+});
+await new VersionCompatibility().checkMetadata('sdk', metadata);
+await intelligence.checkCompatibility(asset, { network: 'testnet', metadata });
+```
+
+Minor/patch releases within major 1 may add optional fields. Unknown fields and
+the optional `extensions` object are preserved without changing check behavior.
+New required fields or changed semantics require a new major. Unknown majors
+fail closed with `CompatibilityMetadataError`, code
+`UNSUPPORTED_COMPATIBILITY_SCHEMA`; malformed inputs use
+`INVALID_COMPATIBILITY_METADATA`. Metadata-aware orchestrator checks bypass
+compatibility caching so an earlier declaration cannot mask changed metadata.
+Missing component declarations are incompatible. Existing calls without
+versioned metadata keep their previous behavior. Current and additive future
+fixtures are validated by the SDK provider-contract CI workflow.
+
+### Concurrent remote asset cache reads
+
+Asset Intelligence shares one in-flight L3 lookup per canonical cache key
+(network, asset identity, and data type) within each cache instance. Successful
+hits are promoted once; misses and failures release the shared promise so a
+later request can retry. Remote failures retain the cache's best-effort `null`
+result. Remote hit/miss/error counters count provider lookups, rather than the
+number of waiting callers.
 
 ## Provider Discovery and Selection
 

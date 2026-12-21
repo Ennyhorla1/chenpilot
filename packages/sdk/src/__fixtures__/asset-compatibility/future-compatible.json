@@ -1,0 +1,9 @@
+{
+  "schemaVersion": "1.12.0",
+  "networks": ["testnet"],
+  "versions": {
+    "sdk": { "version": "2.1.0", "features": ["soroban_support", "asset_intelligence"], "vendorHint": true }
+  },
+  "extensions": { "example.provider": { "region": "eu" } },
+  "futureField": { "optional": true }
+}
