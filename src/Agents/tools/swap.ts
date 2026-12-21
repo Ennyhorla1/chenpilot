@@ -361,6 +361,9 @@ export class SwapTool extends BaseTool<SwapPayload> {
         slippage: 1.0, // 1 % — mirrors the 0.99 multiplier below
       };
 
+      const sendAmount = commitmentPayload.fromAmount;
+      const minDestAmount = (priceQuote.estimatedOutput * 0.99).toFixed(7);
+
       const liveDigest = generateQuoteDigest(commitmentPayload);
 
       logger.info("Quote commitment generated", {
@@ -382,6 +385,9 @@ export class SwapTool extends BaseTool<SwapPayload> {
       await transactionLifecycleService.transition(lifecycleId, "executing", {
         metadata: {
           estimatedOutput: priceQuote.estimatedOutput,
+          canonicalAmount: sendAmount,
+          canonicalMinDestAmount: minDestAmount,
+          canonicalToAmount: commitmentPayload.toAmount,
           riskLevel: riskAnalysis.riskLevel,
           quoteDigest: liveDigest,
           deadline: quoteDeadline,
@@ -412,9 +418,6 @@ export class SwapTool extends BaseTool<SwapPayload> {
         sourcePublicKey,
         leaseResult.sequenceNumber.toString()
       );
-      const sendAmount = payload.amount.toFixed(7);
-      const minDestAmount = (priceQuote.estimatedOutput * 0.99).toFixed(7);
-
       const transaction = new StellarSdk.TransactionBuilder(sourceAccount, {
         fee: StellarSdk.BASE_FEE,
         networkPassphrase: config.stellar.networkPassphrase,

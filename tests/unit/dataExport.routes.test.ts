@@ -4,6 +4,7 @@ import request from "supertest";
 import { User } from "../../src/Auth/user.entity";
 import { Contact } from "../../src/Contacts/contact.entity";
 import { RefreshToken } from "../../src/Auth/refreshToken.entity";
+import { TransactionLifecycle } from "../../src/transactions/TransactionLifecycle.entity";
 import AppDataSource from "../../src/config/Datasource";
 import { memoryStore } from "../../src/Agents/memory/memory";
 import { auditLogService } from "../../src/AuditLog/auditLog.service";
@@ -60,6 +61,7 @@ describe("Data Export Routes - Ownership & Authorization", () => {
   let mockUserRepository: Record<string, unknown>;
   let mockContactRepository: Record<string, unknown>;
   let mockRefreshTokenRepository: Record<string, unknown>;
+  let mockTransactionLifecycleRepository: Record<string, unknown>;
 
   const mockUser123: Partial<User> = {
     id: "user-123",
@@ -100,10 +102,15 @@ describe("Data Export Routes - Ownership & Authorization", () => {
       find: jest.fn().mockResolvedValue([]),
     };
 
+    mockTransactionLifecycleRepository = {
+      find: jest.fn().mockResolvedValue([]),
+    };
+
     (AppDataSource.getRepository as jest.Mock).mockImplementation((entity) => {
       if (entity === User) return mockUserRepository;
       if (entity === Contact) return mockContactRepository;
       if (entity === RefreshToken) return mockRefreshTokenRepository;
+      if (entity === TransactionLifecycle) return mockTransactionLifecycleRepository;
       return null;
     });
 

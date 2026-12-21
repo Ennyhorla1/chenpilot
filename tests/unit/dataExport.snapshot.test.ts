@@ -5,6 +5,7 @@ import {
 import { User } from "../../src/Auth/user.entity";
 import { Contact } from "../../src/Contacts/contact.entity";
 import { RefreshToken } from "../../src/Auth/refreshToken.entity";
+import { TransactionLifecycle } from "../../src/transactions/TransactionLifecycle.entity";
 import { memoryStore } from "../../src/Agents/memory/memory";
 import AppDataSource from "../../src/config/Datasource";
 import { auditLogService } from "../../src/AuditLog/auditLog.service";
@@ -41,6 +42,7 @@ describe("DataExportService — deterministic export snapshots", () => {
   let mockUserRepository: { findOne: jest.Mock };
   let mockContactRepository: { find: jest.Mock };
   let mockRefreshTokenRepository: { find: jest.Mock };
+  let mockTransactionLifecycleRepository: { find: jest.Mock };
 
   beforeEach(() => {
     mockUserRepository = {
@@ -68,11 +70,15 @@ describe("DataExportService — deterministic export snapshots", () => {
         },
       ]),
     };
+    mockTransactionLifecycleRepository = {
+      find: jest.fn().mockResolvedValue([]),
+    };
 
     (AppDataSource.getRepository as jest.Mock).mockImplementation((entity) => {
       if (entity === User) return mockUserRepository;
       if (entity === Contact) return mockContactRepository;
       if (entity === RefreshToken) return mockRefreshTokenRepository;
+      if (entity === TransactionLifecycle) return mockTransactionLifecycleRepository;
       return null;
     });
 
