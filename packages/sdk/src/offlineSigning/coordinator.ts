@@ -325,7 +325,7 @@ export function reviewArtifact(
   const { artifact } = bundle;
   const { payload } = artifact;
   const digestValid = isArtifactIntact(artifact);
-  const expired = artifact.expiresAt !== undefined && now > artifact.expiresAt;
+  const expired = artifact.expiresAt !== undefined && now >= artifact.expiresAt;
 
   const signers: ReviewSigner[] = payload.expectedSigners.map((address) => {
     const match = bundle.signatures.find((signature) => signature.signer === address);
@@ -426,6 +426,20 @@ export function finalizeBundle(
  */
 export class OfflineSigningCoordinator {
   private bundle: OfflineSigningBundle;
+  private expired = false;
+  private result?: FinalizedOfflineTransaction;
+
+  /** Clear abandoned partial state. Completed results are retained. */
+  cleanup(now: number = Date.now()): boolean {
+    if (this.result) return false;
+    if (this.expired || (this.bundle.artifact.expiresAt !== undefined &&
+        now >= this.bundle.artifact.expiresAt)) {
+      this.expired = true;
+      this.bundle = { artifact: this.bundle.artifact, signatures: [] };
+      return true;
+    }
+    return false;
+  }
 
   constructor(bundle: OfflineSigningBundle) {
     this.bundle = bundle;
@@ -453,6 +467,7 @@ export class OfflineSigningCoordinator {
 
   /** A copy of the current bundle. */
   getBundle(): OfflineSigningBundle {
+    this.cleanup();
     return { artifact: this.bundle.artifact, signatures: [...this.bundle.signatures] };
   }
 
@@ -463,22 +478,29 @@ export class OfflineSigningCoordinator {
 
   /** Attach a signature collected out of band. */
   addSignature(signature: OfflineSignature): this {
+    if (this.cleanup()) throw new Error("Cannot attach signature: artifact has expired");
+    if (this.result) throw new Error("Cannot attach signature: session is finalized");
     this.bundle = attachSignature(this.bundle, signature);
     return this;
   }
 
   /** Human-readable review of the current state. */
   review(now?: number): ArtifactReview {
+    this.cleanup(now);
     return reviewArtifact(this.bundle, now);
   }
 
   /** True when enough signatures have been collected. */
   isComplete(): boolean {
+    this.cleanup();
     return isThresholdMet(this.bundle);
   }
 
   /** Merge signatures into a submittable result. */
   finalize(now?: number): FinalizedOfflineTransaction {
-    return finalizeBundle(this.bundle, now);
+    if (this.result) return { ...this.result, signatures: [...this.result.signatures] };
+    if (this.cleanup(now)) throw new Error("Cannot finalize: artifact has expired");
+    this.result = finalizeBundle(this.bundle, now);
+    return { ...this.result, signatures: [...this.result.signatures] };
   }
 }
