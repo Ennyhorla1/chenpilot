@@ -4,7 +4,7 @@ use super::*;
 use soroban_sdk::Env;
 
 #[test]
-test_initialization_guard_behavior() {
+fn test_initialization_guard_behavior() {
     let env = Env::default();
     let reason = FailureReason::AlreadyInitialized;
     let err: Error = reason.into();
