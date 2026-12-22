@@ -18,7 +18,7 @@ export * from "../signature-verification";
 export * from "../provider-factory";
 
 // Additional type utilities and helpers
-import { ChainId } from "../../types";
+import { AbortSignalLike, ChainId } from "../../types";
 import { SignatureProvider } from "../interfaces";
 import {
   SignatureRequest,
@@ -246,6 +246,21 @@ export namespace TypeGuards {
       "disconnect" in obj &&
       "signTransaction" in obj &&
       "getCapabilities" in obj
+    );
+  }
+
+  export function isTransactionInspectingProvider(
+    obj: unknown
+  ): obj is SignatureProvider & {
+    inspectTransaction(
+      request: SignatureRequest,
+      signal?: AbortSignalLike
+    ): Promise<import("../types").TransactionInspectionResult>;
+  } {
+    return (
+      isSignatureProvider(obj) &&
+      typeof (obj as { inspectTransaction?: unknown }).inspectTransaction ===
+        "function"
     );
   }
 

@@ -401,6 +401,7 @@ export class LedgerSignatureProvider extends BaseSignatureProvider {
       requiresUserInteraction: true,
       supportsMessageSigning: false, // Ledger typically doesn't support arbitrary message signing
       maxConcurrentSignatures: 1, // Hardware wallets handle one operation at a time
+      supportsTransactionInspection: true,
       metadata: {
         hardwareWallet: true,
         requiresPhysicalConfirmation: true,

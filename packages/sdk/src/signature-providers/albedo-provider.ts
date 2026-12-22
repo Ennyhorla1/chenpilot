@@ -101,6 +101,7 @@ export class AlbedoSignatureProvider extends BaseSignatureProvider {
       signingModes: ["transaction", "message"],
       supportsSubmission: false,
       supportsHealthCheck: true,
+      supportsTransactionInspection: true,
       metadata: { browserExtension: true },
     };
   }

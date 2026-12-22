@@ -13,3 +13,4 @@ export * from "./signature-verification";
 export * from "./provider-factory";
 export * from "./transaction-workflow-engine";
 export * from "./sdk-integration";
+export * from "./transaction-inspection";
