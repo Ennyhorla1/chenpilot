@@ -112,13 +112,27 @@ export const myNewTool = new MyNewTool();
 
 ### Step 2: Register the Tool
 
-Add the tool to the auto-discovery system in `ToolAutoDiscovery.ts`:
+Add the tool module to `DEFAULT_REGISTERED_MODULES` in `ToolAutoDiscovery.ts`:
 
 ```typescript
-// Import and register the new tool
-const { myNewTool } = await import("../tools/myNewTool");
-toolRegistry.register(myNewTool);
+export const DEFAULT_REGISTERED_MODULES: readonly RegisteredToolModule[] = [
+  // ...existing registered modules
+  { modulePath: "myNewTool", exportName: "myNewTool" },
+];
 ```
+
+If the module exports a class rather than an instance, set `isConstructor: true`.
+
+### Discovery Boundary & Configuration
+
+`ToolAutoDiscovery` restricts automatic discovery to explicitly registered modules located within configured trusted roots:
+
+- **`trustedRoots`** (defaults to `[DEFAULT_TRUSTED_ROOT]`, i.e. `src/Agents/tools`): Every module path is resolved canonically and verified to reside strictly inside a configured trusted root. Path traversal (`..`), paths outside trusted roots, sibling prefix paths, and symlinks resolving outside trusted roots are rejected with `ToolAutoDiscoveryError` (`OUTSIDE_TRUSTED_ROOT`).
+- **`registeredModules`** (defaults to `DEFAULT_REGISTERED_MODULES`): Only modules listed in this explicit allowlist can be loaded. Attempts to load any unregistered module—even if it resides inside a trusted root—are rejected with `ToolAutoDiscoveryError` (`UNREGISTERED_MODULE`).
+- **Deterministic Ordering**: Registered modules are sorted lexicographically by canonical path and export name before loading, and `getLastFingerprint()` exposes the deterministic SHA-256 registry fingerprint.
+- **Validation & Duplicate Prevention**: Duplicate tool names (`DUPLICATE_TOOL_NAME`) and malformed exports—missing `execute()`, missing/invalid `metadata`, or non-instantiable constructors (`MALFORMED_EXPORT`)—are rejected before registration.
+
+For isolated environments or tests, create a scoped instance with `ToolAutoDiscovery.create({ trustedRoots, registeredModules, registry })`.
 
 ### Step 3: That's It!
 

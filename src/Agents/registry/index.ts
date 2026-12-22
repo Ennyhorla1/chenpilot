@@ -24,7 +24,18 @@ export type {
 export { CustomToolBuilder } from "./CustomToolBuilder";
 
 // Auto-discovery system
-export { ToolAutoDiscovery, toolAutoDiscovery } from "./ToolAutoDiscovery";
+export {
+  ToolAutoDiscovery,
+  ToolAutoDiscoveryError,
+  DEFAULT_TRUSTED_ROOT,
+  DEFAULT_REGISTERED_MODULES,
+  toolAutoDiscovery,
+} from "./ToolAutoDiscovery";
+export type {
+  RegisteredToolModule,
+  ToolAutoDiscoveryConfig,
+  ToolAutoDiscoveryErrorCode,
+} from "./ToolAutoDiscovery";
 
 // Type definitions
 export type {
