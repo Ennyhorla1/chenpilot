@@ -105,6 +105,8 @@ export interface PlanStep extends WorkflowStep {
   subPlan?: ExecutionPlan;
   /** Designated specialist agent for delegation */
   delegatedAgent?: string;
+  /** Optional quote metadata bound to this step for execution-time validation */
+  quote?: unknown;
 }
 
 export interface ExecutionPlan {
@@ -123,6 +125,12 @@ export interface ExecutionPlan {
   isTerminal?: boolean;
   /** Terminal reason if plan was terminated prematurely */
   terminalReason?: string;
+  /** Optional plan-level quote descriptor validated before execution */
+  quote?: unknown;
+  /** Optional plan-level quote deadline (Unix epoch seconds) */
+  quoteDeadline?: number;
+  /** Optional plan-level quote expiry (Unix epoch ms or ISO-8601 string) */
+  quoteExpiresAt?: number | string;
 }
 
 export interface PlanValidation {
@@ -131,11 +139,28 @@ export interface PlanValidation {
   warnings: string[];
 }
 
+export interface AgentPlannerDeps {
+  /** Optional LLM override for deterministic offline fixture replay. */
+  callLLM?: (
+    userId: string,
+    systemPrompt: string,
+    userInput: string,
+    asJson: boolean
+  ) => Promise<unknown>;
+  /** Optional tool metadata override for deterministic offline fixture replay. */
+  getToolMetadata?: () => Array<{ name: string; description: string }>;
+}
+
 export class AgentPlanner {
   private readonly MAX_STEPS = 10;
   private readonly HIGH_RISK_THRESHOLD = 5;
   private readonly DEFAULT_MAX_RETRIES = 2;
   private readonly MAX_RECOVERY_RETRIES_LIMIT = 5;
+  private readonly deps: AgentPlannerDeps;
+
+  constructor(deps: AgentPlannerDeps = {}) {
+    this.deps = deps;
+  }
 
   private resolveRecoveryPolicy(
     context: PlannerContext
@@ -401,7 +426,9 @@ export class AgentPlanner {
     toolAuthority?: ToolAuthority,
     recoveryError?: Error
   ): Promise<WorkflowPlan> {
-    const allTools = toolRegistry.getToolMetadata();
+    const allTools = this.deps.getToolMetadata
+      ? this.deps.getToolMetadata()
+      : toolRegistry.getToolMetadata();
     const authorizedTools = toolAuthority
       ? toolAuthorizationService.filterAuthorizedToolMetadata(
           allTools,
@@ -434,7 +461,10 @@ export class AgentPlanner {
       const userInput = recoveryError
         ? `${context.userInput}\n[Recovery notice: please return valid JSON with a "workflow" array: ${recoveryError.message}]`
         : context.userInput;
-      response = await agentLLM.callLLM(
+      const invokeLLM = this.deps.callLLM
+        ? this.deps.callLLM
+        : agentLLM.callLLM.bind(agentLLM);
+      response = await invokeLLM(
         context.userId,
         prompt,
         userInput,

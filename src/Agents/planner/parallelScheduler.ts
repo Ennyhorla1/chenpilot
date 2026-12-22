@@ -53,6 +53,14 @@ import {
   isStepInputResolutionError,
   resolveAndFreezeStepInputs,
 } from "./stepInputResolution";
+import { Clock, systemClock } from "../../Payments/paymentTypes";
+import {
+  PlanQuoteValidationError,
+  QuoteValidatorFn,
+  isPlanQuoteValidationError,
+  validatePlanQuotesForExecution,
+  validateStepQuotesForExecution,
+} from "./quoteValidation";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -95,6 +103,12 @@ export interface SchedulerOptions {
   resolveExternalOwner?: (
     executionId: string
   ) => string | undefined | Promise<string | undefined>;
+  /** Injectable clock for deterministic execution-time quote validation. */
+  clock?: Clock;
+  /** Optional safety buffer (ms) subtracted from quote deadlines. */
+  quoteSafetyBufferMs?: number;
+  /** Optional live quote re-validation hook invoked before dispatch. */
+  validateQuote?: QuoteValidatorFn;
 }
 
 // ---------------------------------------------------------------------------
@@ -151,6 +165,26 @@ export class ParallelScheduler {
     );
 
     // -----------------------------------------------------------------------
+    // 1.5 Preflight quote validity gate before executing any wave
+    // -----------------------------------------------------------------------
+    try {
+      await validatePlanQuotesForExecution(plan, {
+        clock: opts.clock ?? systemClock,
+        safetyBufferMs: opts.quoteSafetyBufferMs,
+        validateQuote: opts.validateQuote,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await this.markExecutionFailed(execution, msg);
+      logger.warn("ParallelScheduler aborted before wave 0: invalid quote", {
+        executionId,
+        code: isPlanQuoteValidationError(err) ? err.code : undefined,
+        error: msg,
+      });
+      return;
+    }
+
+    // -----------------------------------------------------------------------
     // 2. Persist (or reload) the wave schedule for deterministic replay
     // -----------------------------------------------------------------------
     const schedule = await this.getOrPersistSchedule(
@@ -197,7 +231,9 @@ export class ParallelScheduler {
               stepNum,
               execution.userId,
               graph,
-              resourceLockTtl
+              resourceLockTtl,
+              plan,
+              opts
             )
           )
         );
@@ -376,7 +412,9 @@ export class ParallelScheduler {
     stepNumber: number,
     userId: string,
     graph: GraphBuildResult,
-    lockTtl: number
+    lockTtl: number,
+    plan: ExecutionPlan,
+    opts: SchedulerOptions
   ): Promise<void> {
     await this.checkCancelled(executionId);
 
@@ -450,7 +488,7 @@ export class ParallelScheduler {
       }
 
       // Execute the actual step
-      await this.executeStepWithRetries(step, userId, executionId);
+      await this.executeStepWithRetries(step, userId, executionId, plan, opts);
     } finally {
       // Always release locks (even on failure)
       for (const resourceKey of acquiredLocks) {
@@ -467,12 +505,15 @@ export class ParallelScheduler {
   private async executeStepWithRetries(
     step: DurableStep,
     userId: string,
-    executionId: string
+    executionId: string,
+    plan: ExecutionPlan,
+    opts: SchedulerOptions
   ): Promise<void> {
     // Values this step's placeholders may reference. Loaded once per step: a
     // frozen snapshot is reused on every retry, so no re-read is needed
     // (issue #809).
     const inputContext = await this.buildInputResolutionContext(executionId);
+    const planStep = plan.steps.find((s) => s.stepNumber === step.stepNumber);
 
     while (step.retryCount < step.maxRetries) {
       await this.checkCancelled(executionId);
@@ -491,6 +532,54 @@ export class ParallelScheduler {
         await this.failUnresolvedStepInputs(step, error);
         // No retry: the failure is deterministic. Propagating lets the wave
         // handler cancel downstream steps and compensate completed branches.
+        throw error;
+      }
+
+      // Just-in-time quote validity gate after inputs are resolved and locks
+      // are acquired — catches quotes that expired during prior waves, lock
+      // waits, or retry backoff.
+      try {
+        if (
+          plan.quote !== undefined ||
+          plan.quoteDeadline !== undefined ||
+          plan.quoteExpiresAt !== undefined
+        ) {
+          await validatePlanQuotesForExecution(
+            {
+              planId: plan.planId,
+              steps: [],
+              quote: plan.quote,
+              quoteDeadline: plan.quoteDeadline,
+              quoteExpiresAt: plan.quoteExpiresAt,
+            },
+            {
+              clock: opts.clock ?? systemClock,
+              safetyBufferMs: opts.quoteSafetyBufferMs,
+            }
+          );
+        }
+
+        await validateStepQuotesForExecution(
+          {
+            stepNumber: step.stepNumber,
+            action: step.action,
+            payload: inputs,
+            quote: planStep?.quote,
+          },
+          plan.planId,
+          {
+            clock: opts.clock ?? systemClock,
+            safetyBufferMs: opts.quoteSafetyBufferMs,
+            validateQuote: opts.validateQuote,
+            phase: "step",
+            planQuote: plan.quote,
+          }
+        );
+      } catch (error) {
+        if (!isPlanQuoteValidationError(error)) throw error;
+        await this.failInvalidQuoteStep(step, error);
+        // Deterministic failure: do not consume retries; let wave handler
+        // cancel downstream steps and compensate completed branches.
         throw error;
       }
 
@@ -594,6 +683,29 @@ export class ParallelScheduler {
         action: step.action,
         code: error.code,
         location: error.location,
+        error: error.message,
+      }
+    );
+  }
+
+  /**
+   * Persist the FAILED state of a step whose quote is invalid at dispatch time.
+   */
+  private async failInvalidQuoteStep(
+    step: DurableStep,
+    error: PlanQuoteValidationError
+  ): Promise<void> {
+    step.status = StepStatus.FAILED;
+    step.error = `Invalid quote (${error.code}): ${error.message}`;
+    await this.stepRepo.save(step);
+
+    logger.error(
+      "Refusing to execute step: quote is no longer valid at execution time",
+      {
+        stepNumber: step.stepNumber,
+        action: step.action,
+        code: error.code,
+        field: error.field,
         error: error.message,
       }
     );

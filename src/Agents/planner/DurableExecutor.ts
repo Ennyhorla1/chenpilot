@@ -28,6 +28,13 @@ import {
   resolveAndFreezeStepInputs,
 } from "./stepInputResolution";
 import { Clock, systemClock } from "../../Payments/paymentTypes";
+import {
+  PlanQuoteValidationError,
+  PlanQuoteValidationOptions,
+  isPlanQuoteValidationError,
+  validatePlanQuotesForExecution,
+  validateStepQuotesForExecution,
+} from "./quoteValidation";
 
 export interface DurableExecutionResult {
   executionId: string;
@@ -53,7 +60,13 @@ export class DurableExecutor {
   private executionRepo = AppDataSource.getRepository(DurableExecution);
   private stepRepo = AppDataSource.getRepository(DurableStep);
 
-  constructor(private readonly clock: Clock = systemClock) {}
+  constructor(
+    private readonly clock: Clock = systemClock,
+    private readonly quoteValidationOptions: Omit<
+      PlanQuoteValidationOptions,
+      "clock"
+    > = {}
+  ) {}
 
   // ---------------------------------------------------------------------------
   // Internal safe-point guard
@@ -124,6 +137,17 @@ export class DurableExecutor {
     parallel?: boolean,
     schedulerOptions?: SchedulerOptions
   ): Promise<DurableExecution> {
+    // Fail closed if any quote attached to the plan is already invalid before persistence
+    await validatePlanQuotesForExecution(plan, {
+      clock: this.clock,
+      safetyBufferMs:
+        schedulerOptions?.quoteSafetyBufferMs ??
+        this.quoteValidationOptions.safetyBufferMs,
+      validateQuote:
+        schedulerOptions?.validateQuote ??
+        this.quoteValidationOptions.validateQuote,
+    });
+
     // Auto-detect parallelism: if any step declares explicit dependencies,
     // use the parallel scheduler; otherwise fall back to the sequential loop.
     const hasExplicitDeps = plan.steps.some(
@@ -135,7 +159,17 @@ export class DurableExecutor {
     execution.planId = plan.planId;
     execution.userId = userId;
     execution.status = ExecutionStatus.PENDING;
-    execution.context = { ...context, parallel: useParallel };
+    execution.context = {
+      ...context,
+      parallel: useParallel,
+      ...(plan.quote !== undefined ? { planQuote: plan.quote } : {}),
+      ...(plan.quoteDeadline !== undefined
+        ? { planQuoteDeadline: plan.quoteDeadline }
+        : {}),
+      ...(plan.quoteExpiresAt !== undefined
+        ? { planQuoteExpiresAt: plan.quoteExpiresAt }
+        : {}),
+    };
     execution.currentStepNumber = 1;
     execution.riskLevel = plan.riskLevel;
     execution.requiresApproval = plan.requiresApproval;
@@ -180,7 +214,12 @@ export class DurableExecutor {
 
     if (useParallel) {
       parallelScheduler
-        .run(savedExecution, plan, schedulerOptions)
+        .run(savedExecution, plan, {
+          clock: this.clock,
+          quoteSafetyBufferMs: this.quoteValidationOptions.safetyBufferMs,
+          validateQuote: this.quoteValidationOptions.validateQuote,
+          ...schedulerOptions,
+        })
         .catch((err) => {
           logger.error("Error in parallel background execution", {
             executionId: savedExecution.id,
@@ -422,6 +461,18 @@ export class DurableExecutor {
     this.emitUpdate(RealtimeEventType.AGENT_EXECUTION_STARTED, execution);
 
     try {
+      // Preflight quote check across remaining pending steps before executing
+      // the next step (prevents running earlier steps when a later concrete
+      // quote already expired, e.g. while awaiting approval).
+      const remainingSteps = execution.steps.filter(
+        (s) =>
+          s.status !== StepStatus.COMPLETED &&
+          s.status !== StepStatus.CANCELLED
+      );
+      if (remainingSteps.length > 0) {
+        await this.preflightRemainingQuotes(execution, remainingSteps);
+      }
+
       for (const step of execution.steps) {
         if (step.status === StepStatus.COMPLETED) continue;
 
@@ -459,7 +510,9 @@ export class DurableExecutor {
           executionId,
           // Rebuilt per step so results written by earlier steps in this same
           // run are visible to references in this step's payload.
-          this.buildInputResolutionContext(execution)
+          this.buildInputResolutionContext(execution),
+          execution.planId,
+          execution.context ?? {}
         );
 
         if (success) {
@@ -542,11 +595,50 @@ export class DurableExecutor {
   // Step execution with retries
   // ---------------------------------------------------------------------------
 
+  private async preflightRemainingQuotes(
+    execution: DurableExecution,
+    remainingSteps: DurableStep[]
+  ): Promise<void> {
+    const ctx = execution.context ?? {};
+    try {
+      await validatePlanQuotesForExecution(
+        {
+          planId: execution.planId,
+          steps: remainingSteps.map((s) => ({
+            stepNumber: s.stepNumber,
+            action: s.action,
+            payload: (s.resolvedInputs ?? s.payload) as Record<string, unknown>,
+          })),
+          quote: ctx.planQuote,
+          quoteDeadline: ctx.planQuoteDeadline as number | undefined,
+          quoteExpiresAt: ctx.planQuoteExpiresAt as number | string | undefined,
+        },
+        {
+          clock: this.clock,
+          safetyBufferMs: this.quoteValidationOptions.safetyBufferMs,
+          validateQuote: this.quoteValidationOptions.validateQuote,
+        }
+      );
+    } catch (error) {
+      if (!isPlanQuoteValidationError(error)) throw error;
+      const offendingStep =
+        error.stepNumber !== undefined
+          ? remainingSteps.find((s) => s.stepNumber === error.stepNumber)
+          : remainingSteps[0];
+      if (offendingStep) {
+        await this.failInvalidQuoteStep(offendingStep, error);
+      }
+      throw error;
+    }
+  }
+
   private async executeStepWithRetries(
     step: DurableStep,
     userId: string,
     executionId: string,
-    inputContext: StepInputResolutionContext
+    inputContext: StepInputResolutionContext,
+    planId: string,
+    executionContext: Record<string, unknown> = {}
   ): Promise<boolean> {
     while (step.retryCount < step.maxRetries) {
       // Safe point: check before each attempt to avoid invoking a tool after
@@ -566,6 +658,55 @@ export class DurableExecutor {
       } catch (error) {
         if (!isStepInputResolutionError(error)) throw error;
         return this.failUnresolvedStepInputs(step, error);
+      }
+
+      // Just-in-time quote validity gate on the resolved/frozen inputs right
+      // before dispatching the side effect (catches quotes that expired during
+      // earlier steps, approval pauses, or retry backoff).
+      try {
+        if (
+          executionContext.planQuote !== undefined ||
+          executionContext.planQuoteDeadline !== undefined ||
+          executionContext.planQuoteExpiresAt !== undefined
+        ) {
+          await validatePlanQuotesForExecution(
+            {
+              planId,
+              steps: [],
+              quote: executionContext.planQuote,
+              quoteDeadline: executionContext.planQuoteDeadline as
+                | number
+                | undefined,
+              quoteExpiresAt: executionContext.planQuoteExpiresAt as
+                | number
+                | string
+                | undefined,
+            },
+            {
+              clock: this.clock,
+              safetyBufferMs: this.quoteValidationOptions.safetyBufferMs,
+            }
+          );
+        }
+
+        await validateStepQuotesForExecution(
+          {
+            stepNumber: step.stepNumber,
+            action: step.action,
+            payload: inputs,
+          },
+          planId,
+          {
+            clock: this.clock,
+            safetyBufferMs: this.quoteValidationOptions.safetyBufferMs,
+            validateQuote: this.quoteValidationOptions.validateQuote,
+            phase: "step",
+            planQuote: executionContext.planQuote,
+          }
+        );
+      } catch (error) {
+        if (!isPlanQuoteValidationError(error)) throw error;
+        return this.failInvalidQuoteStep(step, error);
       }
 
       logger.debug("Step inputs frozen", {
@@ -654,8 +795,34 @@ export class DurableExecutor {
     return false;
   }
 
-  // ---------------------------------------------------------------------------
-  // Socket emission helper
+  /**
+   * Fail a step whose quote is no longer valid at the point of execution.
+   *
+   * Quote expiration/drift is deterministic — retrying an expired or drifted
+   * quote cannot make it valid — so the step is failed closed immediately
+   * without invoking the tool or consuming retry attempts.
+   */
+  private async failInvalidQuoteStep(
+    step: DurableStep,
+    error: PlanQuoteValidationError
+  ): Promise<false> {
+    step.status = StepStatus.FAILED;
+    step.error = `Invalid quote (${error.code}): ${error.message}`;
+    await this.stepRepo.save(step);
+
+    logger.error(
+      "Refusing to execute step: quote is no longer valid at execution time",
+      {
+        stepNumber: step.stepNumber,
+        action: step.action,
+        code: error.code,
+        field: error.field,
+        error: error.message,
+      }
+    );
+
+    return false;
+  }
   // ---------------------------------------------------------------------------
 
   private emitUpdate(

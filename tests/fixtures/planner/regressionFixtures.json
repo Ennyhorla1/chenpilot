@@ -1,0 +1,314 @@
+{
+  "schemaVersion": "1.0.0",
+  "description": "Sanitized, secret-free, PII-free planner regression fixture corpus. Every fixture uses synthetic user IDs and minimal allowlisted PlannerContext fields for deterministic offline replay through AgentPlanner.createPlan().",
+  "fixtures": [
+    {
+      "schemaVersion": "1.0.0",
+      "id": "simple-price-lookup",
+      "description": "Single-step read-only price lookup produces a 1-step low-risk plan without approval",
+      "category": "planning",
+      "input": {
+        "userId": "fixture-user-001",
+        "userInput": "What is the current XLM price in USDC?"
+      },
+      "recordedLlmResponses": [
+        {
+          "response": {
+            "workflow": [
+              {
+                "action": "price_tool",
+                "payload": { "from": "XLM", "to": "USDC" }
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "plan",
+        "totalSteps": 1,
+        "actions": ["price_tool"],
+        "riskLevel": "low",
+        "requiresApproval": false,
+        "isTerminal": false,
+        "llmCalls": 1
+      }
+    },
+    {
+      "schemaVersion": "1.0.0",
+      "id": "multi-step-balance-and-swap",
+      "description": "Two-step check-balance then swap workflow triggers approval due to high-risk swap action",
+      "category": "planning",
+      "input": {
+        "userId": "fixture-user-002",
+        "userInput": "Check my XLM balance and swap 100 XLM to USDC",
+        "availableBalance": {
+          "XLM": 500,
+          "USDC": 25
+        },
+        "constraints": {
+          "allowedTools": ["wallet_tool", "swap_tool"],
+          "minSlippage": 0.1,
+          "maxSlippage": 1.0
+        }
+      },
+      "recordedLlmResponses": [
+        {
+          "response": {
+            "workflow": [
+              {
+                "action": "wallet_tool",
+                "payload": { "operation": "get_balance", "asset": "XLM" }
+              },
+              {
+                "action": "swap_tool",
+                "payload": { "from": "XLM", "to": "USDC", "amount": 100 }
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "plan",
+        "totalSteps": 2,
+        "actions": ["wallet_tool", "swap_tool"],
+        "riskLevel": "medium",
+        "requiresApproval": true,
+        "isTerminal": false,
+        "llmCalls": 1
+      }
+    },
+    {
+      "schemaVersion": "1.0.0",
+      "id": "whitespace-only-input",
+      "description": "Whitespace-only input deterministically returns a 0-step low-risk plan without calling the LLM",
+      "category": "edge_case",
+      "input": {
+        "userId": "fixture-user-003",
+        "userInput": "   \t\n  "
+      },
+      "expected": {
+        "outcome": "plan",
+        "totalSteps": 0,
+        "actions": [],
+        "riskLevel": "low",
+        "requiresApproval": false,
+        "isTerminal": false,
+        "llmCalls": 0
+      }
+    },
+    {
+      "schemaVersion": "1.0.0",
+      "id": "contradictory-slippage-constraints",
+      "description": "Contradictory minSlippage > maxSlippage fails closed before invoking the LLM",
+      "category": "constraints",
+      "input": {
+        "userId": "fixture-user-004",
+        "userInput": "Swap 50 XLM to USDC",
+        "constraints": {
+          "minSlippage": 2.5,
+          "maxSlippage": 0.5
+        }
+      },
+      "expected": {
+        "outcome": "error",
+        "errorContains": "Contradictory financial constraints",
+        "llmCalls": 0
+      }
+    },
+    {
+      "schemaVersion": "1.0.0",
+      "id": "conflicting-network-clarification",
+      "description": "Prompt mentioning conflicting networks triggers network clarification before LLM invocation",
+      "category": "ambiguity",
+      "input": {
+        "userId": "fixture-user-005",
+        "userInput": "Swap 10 XLM to USDC on both mainnet and testnet"
+      },
+      "expected": {
+        "outcome": "error",
+        "errorContains": "Which network should I use",
+        "llmCalls": 0
+      }
+    },
+    {
+      "schemaVersion": "1.0.0",
+      "id": "soroban-fast-path-stake",
+      "description": "Soroban contract stake intent parses deterministically without calling the LLM",
+      "category": "soroban",
+      "input": {
+        "userId": "fixture-user-006",
+        "userInput": "Stake 100 tokens in contract CABC1234567890 method stake on testnet"
+      },
+      "expected": {
+        "outcome": "plan",
+        "totalSteps": 1,
+        "actions": ["soroban_invoke"],
+        "riskLevel": "low",
+        "requiresApproval": true,
+        "isTerminal": false,
+        "llmCalls": 0
+      }
+    },
+    {
+      "schemaVersion": "1.0.0",
+      "id": "path-payment-fast-path",
+      "description": "Multi-hop path payment prompt routes deterministically to swap_tool without calling the LLM",
+      "category": "soroban",
+      "input": {
+        "userId": "fixture-user-007",
+        "userInput": "Execute path payment of 25 XLM to USDC with 1% slippage"
+      },
+      "expected": {
+        "outcome": "plan",
+        "totalSteps": 1,
+        "actions": ["swap_tool"],
+        "riskLevel": "low",
+        "requiresApproval": true,
+        "isTerminal": false,
+        "llmCalls": 0
+      }
+    },
+    {
+      "schemaVersion": "1.0.0",
+      "id": "unauthorized-tool-recovers-on-retry",
+      "description": "Post-model authorization rejects a high-risk swap tool in untrusted external context on attempt 1 and succeeds when attempt 2 returns a read-only tool",
+      "category": "authorization",
+      "input": {
+        "userId": "fixture-user-008",
+        "userInput": "Check XLM to USDC price from webhook alert",
+        "contextTrustLevel": "untrusted_external",
+        "provenance": "external_webhook",
+        "recoveryPolicy": {
+          "maxRetries": 2,
+          "retryDelayMs": 0,
+          "terminalResultMode": "throw"
+        }
+      },
+      "recordedLlmResponses": [
+        {
+          "response": {
+            "workflow": [
+              {
+                "action": "swap_tool",
+                "payload": { "from": "XLM", "to": "USDC", "amount": 10 }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "workflow": [
+              {
+                "action": "price_tool",
+                "payload": { "from": "XLM", "to": "USDC" }
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "plan",
+        "totalSteps": 1,
+        "actions": ["price_tool"],
+        "riskLevel": "low",
+        "requiresApproval": false,
+        "isTerminal": false,
+        "llmCalls": 2
+      }
+    },
+    {
+      "schemaVersion": "1.0.0",
+      "id": "malformed-llm-recovers-on-retry",
+      "description": "Malformed initial LLM response triggers bounded recovery and succeeds on the second attempt",
+      "category": "recovery",
+      "input": {
+        "userId": "fixture-user-009",
+        "userInput": "Get current XLM price",
+        "recoveryPolicy": {
+          "maxRetries": 2,
+          "retryDelayMs": 0,
+          "terminalResultMode": "throw"
+        }
+      },
+      "recordedLlmResponses": [
+        {
+          "response": { "notWorkflow": true }
+        },
+        {
+          "response": {
+            "workflow": [
+              {
+                "action": "price_tool",
+                "payload": { "from": "XLM", "to": "USDC" }
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "plan",
+        "totalSteps": 1,
+        "actions": ["price_tool"],
+        "riskLevel": "low",
+        "requiresApproval": false,
+        "isTerminal": false,
+        "llmCalls": 2
+      }
+    },
+    {
+      "schemaVersion": "1.0.0",
+      "id": "recovery-exhausted-throws",
+      "description": "Repeated malformed responses exhaust retries and throw PlannerRecoveryError in default throw mode",
+      "category": "recovery",
+      "input": {
+        "userId": "fixture-user-010",
+        "userInput": "Check my XLM balance",
+        "recoveryPolicy": {
+          "maxRetries": 1,
+          "retryDelayMs": 0,
+          "terminalResultMode": "throw"
+        }
+      },
+      "recordedLlmResponses": [
+        { "response": { "invalid": 1 } },
+        { "response": { "workflow": [{ "action": "" }] } }
+      ],
+      "expected": {
+        "outcome": "recovery_error",
+        "totalSteps": 0,
+        "isTerminal": true,
+        "errorContains": "recovery retries exhausted",
+        "attempts": 2,
+        "llmCalls": 2
+      }
+    },
+    {
+      "schemaVersion": "1.0.0",
+      "id": "recovery-exhausted-safe-terminal-plan",
+      "description": "Repeated malformed responses produce a deterministic zero-step safe terminal plan when terminalResultMode is safe_terminal_plan",
+      "category": "recovery",
+      "input": {
+        "userId": "fixture-user-011",
+        "userInput": "Check my XLM balance",
+        "recoveryPolicy": {
+          "maxRetries": 1,
+          "retryDelayMs": 0,
+          "terminalResultMode": "safe_terminal_plan"
+        }
+      },
+      "recordedLlmResponses": [
+        { "response": { "workflow": [] } },
+        { "response": { "workflow": [] } }
+      ],
+      "expected": {
+        "outcome": "safe_terminal_plan",
+        "totalSteps": 0,
+        "actions": [],
+        "riskLevel": "low",
+        "requiresApproval": false,
+        "isTerminal": true,
+        "llmCalls": 2
+      }
+    }
+  ]
+}

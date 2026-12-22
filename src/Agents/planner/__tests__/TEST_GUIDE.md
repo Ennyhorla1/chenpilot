@@ -260,6 +260,32 @@ Test Cases: 30+
 
 ---
 
+### 4. **quoteValidation.test.ts** - Execution-Time Quote Validity Tests
+
+Location: `src/Agents/planner/__tests__/quoteValidation.test.ts`
+
+#### Features Tested
+
+- Direct quote validation rules across `QuoteCommitmentPayload`, `PriceQuote.validity`, `Quote` status/`expirationTime`, plan-level deadlines, and live `validateQuote` hooks
+- Exact expiry boundary (`nowMs === expiresAtMs`), 1 ms before/after, `safetyBufferMs` boundary, and fail-closed handling of falsy/malformed deadlines (`0`, `-1`, `NaN`, `Infinity`)
+- Preflight abort before Step 1 / Wave 0 when a later step already has an expired quote
+- Mid-execution expiry, approval-pause expiry, `$ref`-materialized quote expiry, and compensation triggering across `PlanExecutor`, `DurableExecutor`, and `ParallelScheduler`
+
+---
+
+### 5. **plannerReplayFixtures.test.ts** - Sanitized Planner Replay Fixture Tests
+
+Location: `tests/unit/plannerReplayFixtures.test.ts`
+Corpus: `tests/fixtures/planner/regressionFixtures.json`
+
+#### Features Tested
+
+- Committed regression corpus validation (zero secrets, zero PII, synthetic `userId`s, strict field allowlists) and deterministic offline replay through `AgentPlanner.createPlan()`
+- Capture sanitization (`sanitizePlannerContextForFixture`, `createPlannerReplayFixture`): `userId` pseudonymization, secret/PII scrubbing, unallowlisted field stripping, preservation of public Stellar issuers/contract IDs, circular reference safety
+- Fail-closed validation failure and boundary cases: unsupported schema versions, non-pseudonymous user IDs, secret keys/values, PII values, oversized payloads (`MAX_FIXTURE_BYTES`), duplicate corpus IDs
+
+---
+
 ## Test Execution
 
 ### Running All Tests

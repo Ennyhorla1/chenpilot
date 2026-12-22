@@ -383,6 +383,117 @@ const plan = await agentPlanner.createPlan({
 });
 ```
 
+## Execution-Time Quote Validity Enforcement
+
+A plan must never proceed using a quote that is no longer valid at the point of
+execution. Quote validity is enforced fail-closed in `quoteValidation.ts` across
+`PlanExecutor`, `DurableExecutor`, and `ParallelScheduler`.
+
+### Supported Behavior
+
+- **Two-phase enforcement**:
+  1. **Preflight gate**: Before Step 1 (or Wave 0) executes, every concrete
+     plan-level, step-level, and nested sub-plan quote is validated. If any
+     step already carries an invalid or expired quote, execution aborts before
+     any earlier step produces side effects. Unresolved `$ref` / `{{...}}`
+     placeholders are skipped during preflight so upstream steps can materialize
+     them.
+  2. **Just-in-time dispatch gate**: Immediately before every tool invocation
+     (after durable input resolution/freezing in `DurableExecutor` and
+     `ParallelScheduler`), plan-level and step-level quotes are re-validated.
+     This blocks quotes that expired while earlier steps ran, while awaiting
+     user approval, while waiting on resource locks, or between retries.
+- **Supported quote representations**:
+  - Quote commitment fields: `payload.deadline` (Unix epoch seconds),
+    `payload.approvedDigest`, and `payload.quoteCommitment`
+    (`QuoteCommitmentPayload` digest drift check via `verifyQuoteDigest`).
+  - `PriceQuote` / `QuoteValidity` objects on `payload.quote`,
+    `payload.priceQuote`, `step.quote`, or `plan.quote` (`validity.valid`,
+    `validity.reason`, `validity.expiresAt`).
+  - Domain `Quote` entities (`status`: only `pending` or `accepted` are
+    executable; `expirationTime`).
+  - Expiry shortcuts: `payload.quoteExpiresAt`, `plan.quoteDeadline`,
+    `plan.quoteExpiresAt`.
+  - Optional live re-validation hook (`ExecutionOptions.validateQuote` /
+    `SchedulerOptions.validateQuote`) and deterministic clock injection
+    (`clock`, `quoteSafetyBufferMs`).
+
+### Failure Cases and Boundary Conditions
+
+- **Inclusive expiry boundary**: A quote with expiry timestamp `E` is treated as
+  expired whenever `nowMs + safetyBufferMs >= E` (valid at `E - 1 ms`, rejected
+  at `E`).
+- **Fail-closed malformed inputs**: Zero, negative, `NaN`, non-finite, or
+  unparseable deadlines/timestamps fail with `invalid_quote_expiry` rather than
+  bypassing validation via falsy checks.
+- **Machine-readable codes** (`PlanQuoteValidationError.code`):
+  `quote_expired`, `quote_drift`, `quote_invalid`, `quote_rejected`,
+  `missing_deadline`, `deadline_mismatch`, `invalid_quote_expiry`,
+  `invalid_approved_digest`, `invalid_quote_commitment`, and
+  `quote_revalidation_failed`.
+- **No useless retries**: In `DurableExecutor` and `ParallelScheduler`, quote
+  invalidity is deterministic and fails the step immediately without consuming
+  retry attempts, triggering downstream cancellation and compensation of
+  completed steps.
+
+### Compatibility Requirements
+
+- Plans and steps with no quote fields continue executing with identical
+  behavior and zero breaking API changes.
+- All new fields (`ExecutionPlan.quote`, `ExecutionPlan.quoteDeadline`,
+  `ExecutionPlan.quoteExpiresAt`, `PlanStep.quote`, `ExecutionOptions.clock`,
+  `ExecutionOptions.quoteSafetyBufferMs`, `ExecutionOptions.validateQuote`,
+  `SchedulerOptions.clock`, `SchedulerOptions.quoteSafetyBufferMs`,
+  `SchedulerOptions.validateQuote`) are optional and additive.
+- `PlanExecutor.executePlan` preserves its `ExecutionResult` return contract
+  (`status: "failed"` on preflight abort; `status: "partial"` on mid-execution
+  expiry).
+
+## Sanitized Planner Replay Fixtures
+
+Planner regressions can be captured and replayed deterministically offline via
+`replayFixtures.ts` and the committed corpus at
+`tests/fixtures/planner/regressionFixtures.json` without retaining secrets or
+unnecessary user data.
+
+### Supported Behavior
+
+- **Strict allowlist capture** (`sanitizePlannerContextForFixture`,
+  `createPlannerReplayFixture`):
+  - Retains only the minimal `PlannerContext` fields needed to reproduce
+    `AgentPlanner.createPlan()` (`userId`, `userInput`, `contextTrustLevel`,
+    `provenance`, `availableBalance`, `constraints`, `userPreferences`,
+    `explicitIssuers`, `promptOnAmbiguity`, `recoveryPolicy`).
+  - Deterministically pseudonymizes non-synthetic `userId` values into
+    `fixture-user-<8-hex>`.
+  - Strips unallowlisted request/user/session fields (`email`, `ipAddress`,
+    `headers`, `sessionId`, `contextBuilder`, etc.) and scrubs secrets (Stellar
+    secret seeds `S...`, JWTs, Bearer/Basic headers, API keys, PEM keys, URL
+    credentials, AWS/GitHub tokens, sensitive keys) and PII (emails, phone
+    numbers, SSNs, credit cards, IPv4 addresses) while preserving legitimate
+    public asset issuers (`G...`) and Soroban contract IDs (`C...`).
+  - Emits a `FixtureSanitizationReport` detailing stripped fields and redaction
+    counts.
+- **Fail-closed validation** (`validatePlannerReplayFixture`,
+  `assertValidPlannerReplayFixture`, `validatePlannerReplayCorpus`):
+  - Enforces schema version `1.0.0` (major version `1.x.y`), synthetic
+    `userId` prefix (`fixture-`, `test-`, or `synthetic-`), strict field
+    allowlists, duplicate ID checks, size (`MAX_FIXTURE_BYTES = 64 KiB`) and
+    nesting depth (`MAX_FIXTURE_DEPTH = 12`) bounds, and zero secrets/PII.
+- **Deterministic offline replay** (`replayPlannerFixture`,
+  `replayPlannerCorpus`):
+  - Validates the fixture first (fail-closed), executes `AgentPlanner` with
+    recorded LLM turns and offline tool metadata (zero network calls), asserts
+    expectations, and verifies structural reproducibility across repeated runs.
+
+### Compatibility Requirements
+
+- `AgentPlanner`'s new constructor parameter (`deps?: AgentPlannerDeps`) is
+  optional; `new AgentPlanner()` and the `agentPlanner` singleton remain fully
+  backward compatible.
+- Replay fixtures are versioned with SemVer `schemaVersion` (`"1.0.0"`); major
+  version mismatches fail closed with `unsupported_schema_version`.
+
 ## Risk Assessment
 
 Plans are automatically assessed for risk:

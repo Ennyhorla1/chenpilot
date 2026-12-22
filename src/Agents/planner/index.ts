@@ -50,8 +50,32 @@ export {
   resolveAndFreezeStepInputs,
   resolveStepInputs,
 } from "./stepInputResolution";
+export {
+  PlanQuoteValidationError,
+  isPlanQuoteValidationError,
+  validatePlanQuotesForExecution,
+  validateStepQuotesForExecution,
+} from "./quoteValidation";
+export {
+  PLANNER_REPLAY_FIXTURE_SCHEMA_VERSION,
+  SUPPORTED_FIXTURE_MAJOR_VERSION,
+  MAX_FIXTURE_BYTES,
+  MAX_FIXTURE_DEPTH,
+  SYNTHETIC_USER_ID_PATTERN,
+  FIXTURE_ID_PATTERN,
+  DEFAULT_REPLAY_TOOLS,
+  PlannerReplayFixtureError,
+  sanitizePlannerContextForFixture,
+  createPlannerReplayFixture,
+  validatePlannerReplayFixture,
+  assertValidPlannerReplayFixture,
+  validatePlannerReplayCorpus,
+  replayPlannerFixture,
+  replayPlannerCorpus,
+} from "./replayFixtures";
 
 export type {
+  AgentPlannerDeps,
   PlannerContext,
   PlannerConstraints,
   PlanStep,
@@ -91,3 +115,30 @@ export type {
   StepInputResolutionErrorCode,
   StepPersister,
 } from "./stepInputResolution";
+export type {
+  QuoteValidationFailureCode,
+  QuoteValidityDecision,
+  StepQuoteValidationContext,
+  QuoteValidatorFn,
+  PlanQuoteValidationOptions,
+  QuoteCheckableStep,
+  QuoteCheckablePlan,
+  QuoteValidationErrorDetails,
+} from "./quoteValidation";
+export type {
+  PlannerFixtureCategory,
+  FixtureToolMetadata,
+  RecordedLlmTurn,
+  SanitizedPlannerInput,
+  PlannerFixtureExpectedOutcome,
+  PlannerFixtureExpectation,
+  PlannerReplayFixture,
+  PlannerReplayFixtureCorpus,
+  FixtureSanitizationReport,
+  FixtureViolationCode,
+  FixtureViolation,
+  FixtureValidationResult,
+  NormalizedReplaySnapshot,
+  PlannerReplayOutcome,
+  SanitizeFixtureOptions,
+} from "./replayFixtures";
