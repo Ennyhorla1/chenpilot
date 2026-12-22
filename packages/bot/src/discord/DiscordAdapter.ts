@@ -12,11 +12,21 @@ import {
   Interaction,
   ButtonInteraction,
   ChatInputCommandInteraction,
+  ModalSubmitInteraction,
+  StringSelectMenuInteraction,
 } from 'discord.js';
 import { ButtonHandler } from './modules/interaction/ButtonHandler';
+import { ModalHandler, ModalSubmissionData } from './modules/interaction/ModalHandler';
+import { SelectHandler } from './modules/interaction/SelectHandler';
 import { ThreadSafety } from './modules/thread/ThreadSafety';
 import { RoleGate } from './modules/role/RoleGate';
 import { SafeBackendClient } from '../commands/services/BackendClient';
+import { createLifecycleLogger, LifecycleLogger } from './lifecycleLogger';
+import {
+  legacyCommandMigrationMessage,
+  LegacyCommandPolicyConfig,
+  resolveLegacyCommand,
+} from './legacyCommandPolicy';
 import {
   ModerationPolicyEngine,
   InMemoryAuditSink,
@@ -84,11 +94,17 @@ export interface DiscordAdapterConfig {
   moderationAuditSink?: ModerationAuditSink;
   /** Optional custom sink for role-gate command-decision auditing; defaults to an in-memory sink. */
   commandAuditSink?: CommandAuditSink;
+  /** Policy governing legacy `!` prefix message commands. Disabled by default. */
+  legacyCommandPolicy?: LegacyCommandPolicyConfig;
+  /** Optional override for structured lifecycle logging; mainly for tests. */
+  lifecycleLogger?: LifecycleLogger;
 }
 
 export class DiscordAdapter {
   private client: Client;
   private buttonHandler: ButtonHandler;
+  private modalHandler: ModalHandler;
+  private selectHandler: SelectHandler;
   private threadSafety: ThreadSafety;
   private roleGate: RoleGate;
   private backendClient: SafeBackendClient;
@@ -97,6 +113,9 @@ export class DiscordAdapter {
   private commandAuditSink: CommandAuditSink;
   private moderationEnabled: boolean;
   private moderationLogChannelId?: string;
+  private legacyCommandPolicy: LegacyCommandPolicyConfig;
+  private lifecycleLogger: LifecycleLogger;
+  private reconnectAttempts = 0;
   private config: DiscordAdapterConfig;
   private readinessState: DiscordReadinessState = 'starting';
   private stopped = false;
@@ -116,6 +135,8 @@ export class DiscordAdapter {
 
     // Initialize modular components
     this.buttonHandler = new ButtonHandler();
+    this.modalHandler = new ModalHandler();
+    this.selectHandler = new SelectHandler();
     this.threadSafety = new ThreadSafety();
     this.roleGate = new RoleGate({
       fetchRoles: async (userId, guildId) => {
@@ -149,6 +170,8 @@ export class DiscordAdapter {
     });
 
     this.commandAuditSink = config.commandAuditSink ?? new InMemoryCommandAuditSink();
+    this.legacyCommandPolicy = config.legacyCommandPolicy ?? { enabled: false };
+    this.lifecycleLogger = config.lifecycleLogger ?? createLifecycleLogger();
 
     // Setup event handlers
     this.setupEventHandlers();
@@ -188,6 +211,7 @@ export class DiscordAdapter {
     if (this.stopped) return;
     this.stopped = true;
 
+    this.lifecycleLogger.logShutdown(this.botId(), { reason: 'stop() called' });
     await this.client.destroy();
     this.threadSafety.clearAllHistory();
     this.roleGate.clearCache();
@@ -204,20 +228,41 @@ export class DiscordAdapter {
   }
 
   /**
+   * A stable, non-secret identifier for correlating this bot's own
+   * lifecycle events -- its Discord application/client id once logged in,
+   * falling back to "unknown" before login completes.
+   */
+  private botId(): string {
+    return this.client.user?.id ?? 'unknown';
+  }
+
+  /**
    * Setup Discord event handlers
    */
   private setupEventHandlers(): void {
     this.client.on('ready', () => {
       this.readinessState = 'ready';
+      this.reconnectAttempts = 0;
+      this.lifecycleLogger.logReady(this.botId(), {
+        guildCount: this.client.guilds.cache.size,
+      });
     });
 
     // A shard losing its gateway connection degrades readiness without
     // tearing the adapter down; shard recovery restores it to ready.
-    this.client.on('shardDisconnect', () => {
+    this.client.on('shardDisconnect', (closeEvent) => {
       if (this.readinessState !== 'stopped') this.readinessState = 'degraded';
+      this.lifecycleLogger.logDisconnect(this.botId(), {
+        code: closeEvent?.code,
+        reason: closeEvent?.reason,
+      });
     });
     this.client.on('shardReconnecting', () => {
       if (this.readinessState !== 'stopped') this.readinessState = 'degraded';
+      this.reconnectAttempts += 1;
+      this.lifecycleLogger.logReconnect(this.botId(), {
+        attempt: this.reconnectAttempts,
+      });
     });
     this.client.on('shardResume', () => {
       if (this.readinessState !== 'stopped') this.readinessState = 'ready';
@@ -265,9 +310,9 @@ export class DiscordAdapter {
       if (interaction.isButton()) {
         await this.handleButtonInteraction(interaction);
       } else if (interaction.isModalSubmit()) {
-        await this.handleModalInteraction();
+        await this.handleModalInteraction(interaction);
       } else if (interaction.isStringSelectMenu()) {
-        await this.handleSelectInteraction();
+        await this.handleSelectInteraction(interaction);
       } else if (interaction.isChatInputCommand()) {
         await this.handleCommandInteraction(interaction);
       }
@@ -329,15 +374,97 @@ export class DiscordAdapter {
   /**
    * Handle modal interaction
    */
-  private async handleModalInteraction(): Promise<void> {
-    // TODO: Implement modal handling
+  private async handleModalInteraction(interaction: ModalSubmitInteraction): Promise<void> {
+    const values: Record<string, string> = {};
+    for (const [customId, field] of interaction.fields.fields) {
+      values[customId] = field.value;
+    }
+
+    const submission: ModalSubmissionData = {
+      customId: interaction.customId,
+      values,
+    };
+
+    const discordInteraction = {
+      type: 'modal' as const,
+      id: interaction.id,
+      userId: interaction.user.id,
+      guildId: interaction.guildId,
+      channelId: interaction.channelId,
+      data: submission,
+      metadata: {
+        timestamp: Date.now(),
+        threadId: interaction.channel?.isThread() ? interaction.channelId : undefined,
+        parentChannelId: interaction.channel?.parentId,
+      },
+    };
+
+    const result = await this.modalHandler.handleModal(discordInteraction, submission);
+
+    if (result.success) {
+      await interaction.reply({
+        content: result.response?.content || 'Success',
+        ephemeral: result.response?.ephemeral ?? true,
+      });
+    } else {
+      await interaction.reply({
+        content: result.error?.userMessage || result.error?.message || 'An error occurred',
+        ephemeral: true,
+      });
+    }
   }
 
   /**
    * Handle select interaction
    */
-  private async handleSelectInteraction(): Promise<void> {
-    // TODO: Implement select handling
+  private async handleSelectInteraction(interaction: StringSelectMenuInteraction): Promise<void> {
+    const discordInteraction = {
+      type: 'select' as const,
+      id: interaction.id,
+      userId: interaction.user.id,
+      guildId: interaction.guildId,
+      channelId: interaction.channelId,
+      data: {
+        customId: interaction.customId,
+        values: interaction.values,
+      },
+      metadata: {
+        timestamp: Date.now(),
+        threadId: interaction.channel?.isThread() ? interaction.channelId : undefined,
+        parentChannelId: interaction.channel?.parentId,
+      },
+    };
+
+    const result = await this.selectHandler.handleSelect(discordInteraction, {
+      customId: interaction.customId,
+      values: interaction.values,
+    });
+
+    if (result.success) {
+      await interaction.reply({
+        content: result.response?.content || 'Success',
+        ephemeral: result.response?.ephemeral ?? true,
+      });
+    } else {
+      await interaction.reply({
+        content: result.error?.userMessage || result.error?.message || 'An error occurred',
+        ephemeral: true,
+      });
+    }
+  }
+
+  /**
+   * Access the modal handler for registration of workflow handlers.
+   */
+  getModalHandler(): ModalHandler {
+    return this.modalHandler;
+  }
+
+  /**
+   * Access the select-menu handler for registration of workflow handlers.
+   */
+  getSelectHandler(): SelectHandler {
+    return this.selectHandler;
   }
 
   /**
@@ -487,7 +614,55 @@ export class DiscordAdapter {
 
     await this.runModeration(message);
 
-    // TODO: Handle legacy commands
+    await this.handleLegacyCommand(message);
+  }
+
+  /**
+   * Apply the explicit legacy `!` prefix command compatibility policy
+   * (#1301). Runs after moderation, so a moderated message never reaches
+   * this -- moderation and role checks are never bypassed for legacy
+   * commands any more than for slash commands.
+   */
+  private async handleLegacyCommand(message: Message): Promise<void> {
+    const resolution = resolveLegacyCommand(message.content, this.legacyCommandPolicy);
+
+    if (resolution.kind === 'not-a-legacy-command') return;
+
+    if (resolution.kind === 'disabled' || resolution.kind === 'unsupported') {
+      if (isSendableChannel(message.channel)) {
+        await message.channel.send(legacyCommandMigrationMessage(resolution.commandName));
+      }
+      return;
+    }
+
+    // resolution.kind === 'supported': same role gate as the slash-command path.
+    const canExecute = await this.roleGate.checkGate(
+      resolution.dto.commandName,
+      message.author.id,
+      message.guildId ?? '',
+    );
+
+    if (!canExecute) {
+      if (isSendableChannel(message.channel)) {
+        await message.channel.send('You do not have permission to use this command');
+      }
+      return;
+    }
+
+    try {
+      const result = await this.backendClient.executeCommand(
+        resolution.dto.commandName,
+        resolution.dto,
+        message.author.id
+      );
+      if (isSendableChannel(message.channel)) {
+        await message.channel.send(JSON.stringify(result));
+      }
+    } catch {
+      if (isSendableChannel(message.channel)) {
+        await message.channel.send('Failed to execute command');
+      }
+    }
   }
 
   /**
