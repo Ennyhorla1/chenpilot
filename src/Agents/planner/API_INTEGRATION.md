@@ -114,10 +114,13 @@ router.post("/agent/execute", async (req: Request, res: Response) => {
       });
     }
 
-    // Execute plan
+    // Execute plan with execution-time quote validity enforcement
     const result = await planExecutor.executePlan(plan, userId, {
       dryRun,
       stopOnError: true,
+      quoteSafetyBufferMs: 2_000, // optional skew/latency buffer
+      // Optional live re-validation hook against quote store / revocation state:
+      // validateQuote: async ({ payload, now }) => ...
     });
 
     // Clean up plan after execution

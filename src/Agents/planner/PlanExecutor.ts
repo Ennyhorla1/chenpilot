@@ -9,6 +9,13 @@ import { FailureState } from "../types";
 import { capabilityManager } from "../capability/CapabilityManager";
 import { CapabilityGrant } from "../capability/types";
 import logger from "../../config/logger";
+import { Clock, systemClock } from "../../Payments/paymentTypes";
+import {
+  QuoteValidatorFn,
+  isPlanQuoteValidationError,
+  validatePlanQuotesForExecution,
+  validateStepQuotesForExecution,
+} from "./quoteValidation";
 import { QuoteDriftError, QuoteExpiredError } from "../../domain/quotes/errors";
 import {
   generateQuoteDigest,
@@ -80,6 +87,12 @@ export interface ExecutionOptions {
   requireGrant?: boolean;
   /** Specialist agent name */
   targetAgent?: string;
+  /** Injectable clock for deterministic execution-time quote validation */
+  clock?: Clock;
+  /** Optional safety buffer (ms) subtracted from quote deadlines */
+  quoteSafetyBufferMs?: number;
+  /** Optional live quote re-validation hook invoked before dispatch */
+  validateQuote?: QuoteValidatorFn;
 }
 
 export class PlanExecutor {
@@ -122,6 +135,54 @@ export class PlanExecutor {
       }
     }
 
+    // Preflight quote validity gate — fail closed before any side effects or durable handoff
+    if (!options.dryRun) {
+      try {
+        await validatePlanQuotesForExecution(plan, {
+          clock: options.clock ?? systemClock,
+          safetyBufferMs: options.quoteSafetyBufferMs,
+          validateQuote: options.validateQuote,
+        });
+      } catch (error) {
+        const duration = Date.now() - startTime;
+        const errorMessage =
+          error instanceof Error ? error.message : "Quote validation failed";
+        logger.warn("Plan rejected before execution: quote validation failed", {
+          planId: plan.planId,
+          userId,
+          code: isPlanQuoteValidationError(error) ? error.code : undefined,
+          stepNumber: isPlanQuoteValidationError(error)
+            ? error.stepNumber
+            : undefined,
+          error: errorMessage,
+        });
+        const rejectedSteps: StepResult[] =
+          isPlanQuoteValidationError(error) &&
+          error.stepNumber !== undefined &&
+          error.planId === plan.planId
+            ? [
+                {
+                  stepNumber: error.stepNumber,
+                  action: error.action ?? "unknown",
+                  status: "failed",
+                  error: errorMessage,
+                  duration,
+                  timestamp: (options.clock ?? systemClock).now().toISOString(),
+                },
+              ]
+            : [];
+        return {
+          planId: plan.planId,
+          status: "failed",
+          completedSteps: 0,
+          totalSteps: plan.totalSteps,
+          stepResults: rejectedSteps,
+          error: errorMessage,
+          duration,
+        };
+      }
+    }
+
     // Use durable execution if explicitly requested and not in dryRun mode
     if (options.durable === true && !options.dryRun) {
       const execution = await durableExecutor.startExecution(plan, userId);
@@ -150,7 +211,7 @@ export class PlanExecutor {
         const stepResult = await this.executeStep(
           step,
           userId,
-          plan.planId,
+          plan,
           options
         );
         stepResults.push(stepResult);
@@ -231,9 +292,10 @@ export class PlanExecutor {
   private async executeStep(
     step: PlanStep,
     userId: string,
-    planId: string,
+    plan: ExecutionPlan,
     options: ExecutionOptions
   ): Promise<StepResult> {
+    const planId = plan.planId;
     const startTime = Date.now();
     let approvalContext: ExecutionApprovalContext | undefined;
 
@@ -330,6 +392,46 @@ export class PlanExecutor {
         };
       }
 
+      // Just-in-time quote validity gate — fail-closed right before tool dispatch
+      // Re-checks both plan-level quote expiry (which may have elapsed during
+      // earlier steps) and this step's quote commitments / validity metadata.
+      try {
+        if (
+          plan.quote !== undefined ||
+          plan.quoteDeadline !== undefined ||
+          plan.quoteExpiresAt !== undefined
+        ) {
+          await validatePlanQuotesForExecution(
+            {
+              planId: plan.planId,
+              steps: [],
+              quote: plan.quote,
+              quoteDeadline: plan.quoteDeadline,
+              quoteExpiresAt: plan.quoteExpiresAt,
+            },
+            {
+              clock: options.clock ?? systemClock,
+              safetyBufferMs: options.quoteSafetyBufferMs,
+            }
+          );
+        }
+
+        await validateStepQuotesForExecution(step, planId, {
+          clock: options.clock ?? systemClock,
+          safetyBufferMs: options.quoteSafetyBufferMs,
+          validateQuote: options.validateQuote,
+          phase: "step",
+          planQuote: plan.quote,
+        });
+      } catch (err) {
+        const errorMessage =
+          err instanceof Error ? err.message : "Quote validation failed";
+        logger.warn("Step rejected: quote is no longer valid at execution time", {
+          planId,
+          stepNumber: step.stepNumber,
+          action: step.action,
+          code: isPlanQuoteValidationError(err) ? err.code : undefined,
+          error: errorMessage,
       // Quote commitment gates — fail-closed before tool dispatch
       const quote = approvalContext.quote;
       if (quote?.status === "expired" && quote.deadline !== undefined) {
@@ -368,7 +470,7 @@ export class PlanExecutor {
           error: err.message,
           approvalContext,
           duration: Date.now() - startTime,
-          timestamp: new Date().toISOString(),
+          timestamp: (options.clock ?? systemClock).now().toISOString(),
         };
       }
 

@@ -46,6 +46,32 @@ Callers presenting an execution result should communicate:
 Because external blockchain and DeFi operations may already be irreversible,
 consumers must not describe a partial result as an atomic transaction.
 
+## Execution-time quote validity failures
+
+Plans carrying quote commitments (`deadline`, `approvedDigest`,
+`quoteCommitment`), `PriceQuote.validity` metadata, `Quote` entity status /
+`expirationTime`, or plan-level quote expiries are gated fail-closed at two
+points:
+
+1. **Preflight (before Step 1 / Wave 0)**: If any step already references an
+   expired, drifted, rejected, or malformed quote (`nowMs + safetyBufferMs >=
+   expiresAtMs`), execution aborts immediately with `status: "failed"` and
+   `completedSteps: 0`. No earlier step is dispatched.
+2. **Just-in-time (before each step dispatch)**: If a quote expires while
+   earlier steps execute, while awaiting user approval, while waiting on a
+   resource lock, or after `$ref` input resolution, that step is refused without
+   invoking the underlying tool:
+   - In `PlanExecutor`, prior completed steps are preserved and the execution
+     returns `status: "partial"` (or `"failed"` if step 1 failed) with the quote
+     failure recorded in the step result.
+   - In `DurableExecutor` and `ParallelScheduler`, the step transitions to
+     `FAILED` immediately without consuming retry attempts (`retryCount` is not
+     incremented), downstream steps are cancelled, and compensation runs for
+     completed steps.
+
+Callers catching a quote failure must discard the stale quote, request a fresh
+quote, obtain updated user approval if terms changed, and execute a new plan.
+
 ## Follow-up issue
 
 **Follow-up issue: add compensating actions for multi-step plans.** Define and
