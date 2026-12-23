@@ -15,10 +15,17 @@ export default class ContactService {
     this.contactRepository = AppDataSource.getRepository(Contact);
   }
 
+  private assertWorkspace(userId: string): void {
+    if (!userId) {
+      throw new ContactOwnershipError("*", userId);
+    }
+  }
+
   async createContact(
     payload: { name: string; address: string; tokenType: string },
     userId: string
   ): Promise<Contact> {
+    this.assertWorkspace(userId);
     // tokenType is the chain/asset discriminator on Contact; the canonical
     // (chain, address) pair identifies a recipient independent of input case.
     const identity = canonicalChainIdentity(payload.tokenType, payload.address);
@@ -40,25 +47,37 @@ export default class ContactService {
     return this.contactRepository.save(contact);
   }
 
-  async deleteContact(id: string): Promise<void> {
-    await this.contactRepository.delete(id);
-  }
-
-  async getAllContacts(): Promise<Contact[]> {
-    return this.contactRepository.find();
-  }
-
-  async getContactsByName(name: string, userId?: string): Promise<Contact[]> {
-    const where: Record<string, unknown> = { name };
-    if (userId) {
-      where.userId = userId;
+  async deleteContact(id: string, userId?: string): Promise<void> {
+    if (userId === undefined) {
+      await this.contactRepository.delete(id);
+      return;
     }
-    return this.contactRepository.find({ where });
+    this.assertWorkspace(userId);
+    const owned = await this.contactRepository.findOne({
+      where: { id, userId },
+    });
+    if (!owned) {
+      throw new ContactOwnershipError(id, userId);
+    }
+    await this.contactRepository.delete({ id, userId });
+  }
+
+  async getAllContacts(userId?: string): Promise<Contact[]> {
+    if (userId === undefined) {
+      return this.contactRepository.find();
+    }
+    this.assertWorkspace(userId);
+    return this.contactRepository.find({ where: { userId } });
+  }
+
+  async getContactsByName(name: string, userId: string): Promise<Contact[]> {
+    this.assertWorkspace(userId);
+    return this.contactRepository.find({ where: { name, userId } });
   }
 
   async getContactByName(
     name: string,
-    userId?: string,
+    userId: string,
     selectedId?: string
   ): Promise<Contact | null> {
     const contacts = await this.getContactsByName(name, userId);
@@ -77,7 +96,7 @@ export default class ContactService {
 
   async resolveRecipient(
     name: string,
-    userId?: string,
+    userId: string,
     selectedId?: string
   ): Promise<ContactResolutionResult> {
     const candidates = await this.getContactsByName(name, userId);
@@ -126,6 +145,20 @@ export class ContactCollisionError extends Error {
     );
     this.name = "ContactCollisionError";
     this.candidates = candidates;
+  }
+}
+
+export class ContactOwnershipError extends Error {
+  public contactId: string;
+  public workspaceId: string;
+
+  constructor(contactId: string, workspaceId: string) {
+    super(
+      `Contact '${contactId}' is not visible or modifiable from workspace '${workspaceId}'`
+    );
+    this.name = "ContactOwnershipError";
+    this.contactId = contactId;
+    this.workspaceId = workspaceId;
   }
 }
 

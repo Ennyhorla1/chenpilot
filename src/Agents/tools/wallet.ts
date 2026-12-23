@@ -228,7 +228,8 @@ export class WalletTool extends BaseTool {
         ? tokensMap[payload.token]
         : STRKTokenAddress;
       const isValidContact = await this.contactService.getContactByName(
-        payload.to
+        payload.to,
+        userId
       );
       if (isValidContact) payload.to = isValidContact.address;
       const amount = uint256.bnToUint256(payload.amount * 10 ** 18);

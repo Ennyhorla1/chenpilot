@@ -65,11 +65,11 @@ export class ContactTool extends BaseTool {
     try {
       switch (operation) {
         case "create":
-          return this.createContact(data, userId);
+          return await this.createContact(data, userId);
         case "list":
-          return this.listContacts(userId);
+          return await this.listContacts(userId);
         case "delete":
-          return this.deleteContact(data, userId);
+          return await this.deleteContact(data, userId);
         default:
           return this.createErrorResult(
             "contact_operation",
@@ -113,7 +113,7 @@ export class ContactTool extends BaseTool {
    * @returns ToolResult with contacts array
    */
   private async listContacts(userId: string): Promise<ToolResult> {
-    const contacts = await this.contactService.getAllContacts();
+    const contacts = await this.contactService.getAllContacts(userId);
     return this.createSuccessResult("contacts_list", { contacts });
   }
 
@@ -134,7 +134,7 @@ export class ContactTool extends BaseTool {
       );
     }
 
-    await this.contactService.deleteContact(data.id);
+    await this.contactService.deleteContact(data.id, userId);
     return this.createSuccessResult("contact_deleted", { id: data.id });
   }
 }

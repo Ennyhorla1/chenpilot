@@ -56,6 +56,19 @@ Manage contacts: create, list, and delete contacts.
 - list all my contacts
 - remove my_btc_wallet from my contact list
 
+#### Ownership and workspace visibility
+
+A contact is owned by exactly one workspace (`contact.userId`). The calling workspace is supplied by the tool executor and is required for every user-facing contact operation, including name-based recipient resolution in `wallet_tool` transfers.
+
+- `create` stores the contact with the caller's `userId` and rejects an empty owner with `ContactOwnershipError`. Duplicate recipient detection by canonical `(chain, address)` identity remains scoped to the owning workspace.
+- `list` returns only contacts owned by the calling workspace.
+- `delete` verifies ownership with `findOne({ id, userId })` before deleting `{ id, userId }`, and returns `ContactOwnershipError` when the contact is missing or owned by another workspace.
+- `getContactByName`, `getContactsByName`, and `resolveRecipient` require an explicit `userId` and scope lookups by `{ name, userId }`. A `selectedId` from another workspace is ignored and cannot resolve another workspace's contact. Name collisions are resolved only among contacts owned by the calling workspace; unresolved collisions return `ContactCollisionError`.
+
+Failure cases: fail closed with `ContactOwnershipError` / `status: "error"` when the caller has no workspace identity, attempts to delete a missing or other-workspace contact, or calls a user-facing lookup without an owner. Cross-workspace name lookups return `null` / `not_found` rather than another workspace's contact. No contact rows from other workspaces are returned or modified.
+
+Compatibility: `ContactService.getAllContacts()` and `ContactService.deleteContact(id)` without `userId` remain unscoped for system/admin contexts protected by RLS tenant context; user-facing tools always pass `userId`. The existing database-level unique constraint on `contact.name` is unchanged.
+
 ---
 
 ## DEFI
