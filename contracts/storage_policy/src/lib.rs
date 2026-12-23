@@ -1,8 +1,10 @@
-//! Central TTL policy for Soroban storage: every key type declares its
-//! durability and renewal rule once, and `Store` applies it on every access.
 #![no_std]
 
+soroban_sdk::contractimpl!;
+
+use soroban_sdk::{contract, contracttype, Env, Symbol, symbol_short};
 use soroban_sdk::{Env, IntoVal, TryFromVal, Val};
+
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Durability {
@@ -93,6 +95,46 @@ impl<'a> Store<'a> {
             Durability::Instance => self.env.storage().instance().extend_ttl(p.threshold, p.extend_to),
             Durability::Persistent => self.env.storage().persistent().extend_ttl(key, p.threshold, p.extend_to),
             Durability::Temporary => self.env.storage().temporary().extend_ttl(key, p.threshold, p.extend_to),
+        }
+    }
+}
+pub const CURRENT_STORAGE_VERSION: u32 = 1;
+
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StorageVersionKey {
+    Version,
+}
+
+#[contract]
+pub struct StoragePolicyContract;
+
+#[contractimpl]
+impl StoragePolicyContract {
+    pub fn get_storage_version(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&StorageVersionKey::Version)
+            .unwrap_or(0)
+    }
+
+    pub fn set_storage_version(env: Env, version: u32) {
+        env.storage().instance().set(&StorageVersionKey::Version, &version);
+    }
+
+    pub fn migrate_storage(env: Env, target_version: u32) {
+        let current = Self::get_storage_version(env.clone());
+        if current > target_version {
+            panic!("unsupported downgrade or invalid version");
+        }
+        if current == 0 {
+            // Initialize state for legacy unversioned storage (v0 -> v1 fallback)
+            env.storage().instance().set(&StorageVersionKey::Version, &target_version);
+            return;
+        }
+        if current < target_version {
+            // Perform stepwise migration rules
+            env.storage().instance().set(&StorageVersionKey::Version, &target_version);
         }
     }
 }

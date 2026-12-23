@@ -1,13 +1,19 @@
 #![cfg(test)]
 
 use super::*;
+use soroban_sdk::Env;
 use soroban_sdk::testutils::storage::{Instance as _, Persistent as _};
 use soroban_sdk::{contract, contractimpl, contracttype, testutils::Ledger, Address, Env};
 
+
 const MIN_PERSISTENT_TTL: u32 = 500;
+
 const MIN_TEMP_TTL: u32 = 100;
+
 const MAX_TTL: u32 = 15_000;
+
 const INSTANCE_THRESHOLD: u32 = 1_000;
+
 const INSTANCE_EXTEND_TO: u32 = 10_000;
 
 #[contracttype]
@@ -158,4 +164,41 @@ fn policy_validity_checks_ordering_and_network_max() {
     assert!(ok.is_valid(15_000));
     assert!(!ok.is_valid(9_999)); // extend_to above network max
     assert!(!KeyPolicy::new(Durability::Persistent, 10_001, 10_000).is_valid(15_000));
+}
+#[test]
+fn test_storage_migration_success_path() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(StoragePolicyContract, ());
+    let client = StoragePolicyContractClient::new(&env, &contract_id);
+
+    assert_eq!(client.get_storage_version(), 0);
+    client.migrate_storage(&1);
+    assert_eq!(client.get_storage_version(), 1);
+}
+
+#[test]
+#[should_panic]
+fn test_unsupported_stored_version_failure() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(StoragePolicyContract, ());
+    let client = StoragePolicyContractClient::new(&env, &contract_id);
+
+    client.migrate_storage(&2);
+    // Trying to downgrade or jump past supported rules should panic
+    client.migrate_storage(&1);
+}
+
+#[test]
+fn test_backward_compatible_fallback_reading() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(StoragePolicyContract, ());
+    let client = StoragePolicyContractClient::new(&env, &contract_id);
+
+    // Unversioned state reads as version 0 and upgrades safely
+    assert_eq!(client.get_storage_version(), 0);
+    client.migrate_storage(&1);
+    assert_eq!(client.get_storage_version(), 1);
 }

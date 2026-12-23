@@ -2,6 +2,7 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import config from "../config/config";
 import AppDataSource from "../config/Datasource";
 import { User } from "../Auth/user.entity";
+import { reconciliationGate } from "../services/stellarIndexer/reconciliationGate";
 
 /**
  * Transaction types supported by the endpoint
@@ -386,6 +387,8 @@ export class TransactionHistoryService {
     userId: string,
     params: TransactionQueryParams = {}
   ): Promise<PaginatedTransactionsResponse> {
+    await reconciliationGate.assertLedgerCompleteness();
+
     // Check cache first
     const cacheKey = this.generateCacheKey(userId, params);
     const cached = this.getCachedData(cacheKey);

@@ -5,6 +5,9 @@ This document specifies architectural hardening for ChenPilot's Agent Tool Regis
 
 ---
 
+### 1. Typed Discovery Errors (#1086) & Capability vs Policy Distinction
+- **Policy Denial vs Unavailable Capabilities**: Policy denials (e.g. `INSUFFICIENT_APPROVALS`, `SAFE_MODE_RESTRICTION`, `EMERGENCY_LOCKOUT_ACTIVE`) indicate that an action was blocked due to governance, risk rules, or safety constraints. Unavailable capabilities (`CAPABILITY_UNAVAILABLE`) indicate that the requested tool capability is missing or not registered, ensuring users and operators receive distinct, safe outcomes.
+
 ### 1. Typed Discovery Errors (#1086)
 - **Problem**: Silent tool registry failures previously masked missing critical tools or provider timeouts.
 - **Solution**: Explicit enumeration `ToolDiscoveryFailureType` distinguishes `MISSING_REQUIRED_TOOL`, `INVALID_METADATA`, `PROVIDER_FAILURE`, and records optional-tool degradation without crashing overall agent startup.

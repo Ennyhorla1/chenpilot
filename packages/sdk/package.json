@@ -28,6 +28,7 @@
     "test:conformance": "jest --runInBand --testPathPattern=conformance",
     "test:examples": "node -r ts-node/register/transpile-only scripts/run-quick-start-examples.cjs",
     "check:network-reference": "node -r ts-node/register/transpile-only scripts/checkNetworkReference.cjs",
+    "check:api-surface": "node -r ts-node/register/transpile-only scripts/checkApiSurface.cjs",
     "clean": "rimraf dist",
     "docs": "typedoc --options typedoc.json",
     "benchmark": "node benchmarks/performance.js"

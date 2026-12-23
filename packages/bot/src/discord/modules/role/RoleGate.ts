@@ -15,6 +15,13 @@ export interface RoleGate {
    * against roles fetched for an empty guild ID.
    */
   guildOnly?: boolean;
+  /**
+   * When true, the command's result is sensitive (e.g. balances, transaction
+   * details) and must go through DiscordAdapter's private-delivery fallback
+   * chain instead of a plain reply, even if the current channel can't
+   * deliver an ephemeral response.
+   */
+  sensitiveResult?: boolean;
 }
 
 export interface RoleCacheEntry {
@@ -121,6 +128,14 @@ export class RoleGate {
    */
   isGuildOnly(command: string): boolean {
     return Boolean(this.gates.get(command)?.guildOnly);
+  }
+
+  /**
+   * Whether a command's result is declared sensitive and must be delivered
+   * through the private-delivery fallback chain.
+   */
+  hasSensitiveResult(command: string): boolean {
+    return Boolean(this.gates.get(command)?.sensitiveResult);
   }
 
   /**

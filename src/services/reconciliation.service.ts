@@ -19,6 +19,7 @@ import {
   OnChainBalanceRecord,
   PendingOperationRecord,
 } from "./invariantEngine";
+import { reconciliationGate } from "./stellarIndexer/reconciliationGate";
 
 export type DriftSeverity = "none" | "minor" | "major" | "critical";
 export type DriftType =
@@ -88,6 +89,8 @@ export interface ReconciliationScope {
   invariants?: boolean;
   /** Filter invariant evaluation to specific categories. If omitted, all are evaluated. */
   invariantCategories?: InvariantCategory[];
+  ledgerStreamId?: string;
+  targetLedger?: number;
 }
 
 const STELLAR_HORIZON: Record<string, string> = {
@@ -124,6 +127,11 @@ export class ReconciliationService {
     logger.info("Starting reconciliation", { reportId, correlationId, userId, scope });
 
     try {
+      await reconciliationGate.assertLedgerCompleteness({
+        streamId: scope.ledgerStreamId,
+        targetLedger: scope.targetLedger,
+      });
+
       if (scope.transactions) {
         const txDrift = await this.reconcileTransactions(userId, scope);
         driftItems.push(...txDrift);

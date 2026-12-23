@@ -479,10 +479,21 @@ export class DurableExecutor {
         // Safe point: abort before touching this step if cancelled.
         await this.checkCancelled(executionId);
 
+        const budgetReason = this.getBudgetExhaustionReason(execution);
+        if (budgetReason) {
+          await this.failForBudgetExhaustion(execution, budgetReason);
+          return;
+        }
+
         execution.currentStepNumber = step.stepNumber;
         await this.executionRepo.save(execution);
 
         if (step.requiresApproval && !step.approvedAt) {
+          const approvalBudgetReason = this.getBudgetExhaustionReason(execution);
+          if (approvalBudgetReason) {
+            await this.failForBudgetExhaustion(execution, approvalBudgetReason);
+            return;
+          }
           step.status = StepStatus.AWAITING_APPROVAL;
           const ttlMinutes = 60; // Default 60 minutes for step approval
           const now = this.clock.now();
@@ -516,6 +527,8 @@ export class DurableExecutor {
         );
 
         if (success) {
+          this.recordBudgetUsage(execution);
+          await this.executionRepo.save(execution);
           this.emitUpdate(
             RealtimeEventType.AGENT_STEP_COMPLETED,
             execution,
@@ -824,6 +837,113 @@ export class DurableExecutor {
     return false;
   }
   // ---------------------------------------------------------------------------
+
+  // ---------------------------------------------------------------------------
+  // Budget exhaustion guard
+  // ---------------------------------------------------------------------------
+
+  private getBudgetExhaustionReason(execution: DurableExecution): string | null {
+    const ctx = (execution.context ?? {}) as Record<string, unknown>;
+    const budget = ctx.budget as
+      | {
+          maxSteps?: number;
+          maxToolCalls?: number;
+          maxElapsedMs?: number;
+          startedAt?: string | number | Date;
+          exhausted?: boolean;
+          reason?: string;
+        }
+      | undefined;
+
+    if (!budget) return null;
+    if (budget.exhausted) {
+      return typeof budget.reason === "string" && budget.reason
+        ? budget.reason
+        : "Budget exhausted";
+    }
+
+    const completedSteps = (execution.steps ?? []).filter(
+      (s) => s.status === StepStatus.COMPLETED
+    ).length;
+    const consumed =
+      typeof ctx.budgetConsumedSteps === "number"
+        ? ctx.budgetConsumedSteps
+        : completedSteps;
+
+    const maxSteps =
+      typeof budget.maxSteps === "number"
+        ? budget.maxSteps
+        : typeof budget.maxToolCalls === "number"
+          ? budget.maxToolCalls
+          : undefined;
+
+    if (typeof maxSteps === "number" && consumed >= maxSteps) {
+      return `Budget exhausted: step limit reached (${consumed}/${maxSteps})`;
+    }
+
+    if (typeof budget.maxElapsedMs === "number" && budget.maxElapsedMs >= 0) {
+      const startedAtRaw = budget.startedAt ?? execution.createdAt;
+      const startedAt =
+        startedAtRaw instanceof Date
+          ? startedAtRaw.getTime()
+          : new Date(startedAtRaw as string | number).getTime();
+      if (!Number.isNaN(startedAt)) {
+        const elapsed = this.clock.now().getTime() - startedAt;
+        if (elapsed > budget.maxElapsedMs) {
+          return `Budget exhausted: elapsed time limit reached (${elapsed}ms/${budget.maxElapsedMs}ms)`;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  private recordBudgetUsage(execution: DurableExecution): void {
+    const ctx = (execution.context ?? {}) as Record<string, unknown>;
+    const budget = ctx.budget as { maxSteps?: number; maxToolCalls?: number } | undefined;
+    if (!budget) return;
+    const current =
+      typeof ctx.budgetConsumedSteps === "number" ? ctx.budgetConsumedSteps : 0;
+    ctx.budgetConsumedSteps = current + 1;
+    execution.context = ctx;
+  }
+
+  private async failForBudgetExhaustion(
+    execution: DurableExecution,
+    reason: string
+  ): Promise<void> {
+    const now = this.clock.now();
+    const stoppable = (execution.steps ?? []).filter(
+      (s) =>
+        s.status === StepStatus.PENDING ||
+        s.status === StepStatus.AWAITING_APPROVAL
+    );
+    if (stoppable.length > 0) {
+      for (const step of stoppable) {
+        step.status = StepStatus.CANCELLED;
+        step.cancelledAt = now;
+        step.error = step.error ?? reason;
+      }
+      await this.stepRepo.save(stoppable);
+    }
+
+    execution.status = ExecutionStatus.FAILED;
+    execution.errorMessage = reason;
+    execution.context = {
+      ...(execution.context ?? {}),
+      budgetExhausted: true,
+      budgetExhaustedAt: now.toISOString(),
+      budgetExhaustionReason: reason,
+    };
+    await this.executionRepo.save(execution);
+    this.emitUpdate(RealtimeEventType.AGENT_EXECUTION_FAILED, execution);
+
+    logger.warn("Durable execution stopped due to budget exhaustion", {
+      executionId: execution.id,
+      reason,
+      cancelledPendingSteps: stoppable.length,
+    });
+  }
 
   private emitUpdate(
     type: RealtimeEventType,

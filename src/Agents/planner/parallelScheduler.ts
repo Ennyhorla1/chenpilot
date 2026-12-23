@@ -215,6 +215,15 @@ export class ParallelScheduler {
       for (const waveRecord of schedule) {
         await this.checkCancelled(executionId);
 
+        const fresh = await this.executionRepo.findOne({ where: { id: executionId }, relations: ["steps"] });
+        if (fresh) {
+          const budgetReason = this.getBudgetExhaustionReason(fresh);
+          if (budgetReason) {
+            await this.failForBudgetExhaustion(executionId, budgetReason);
+            return;
+          }
+        }
+
         const waveStepNumbers = waveRecord.stepNumbers;
 
         logger.debug("Executing wave", {
@@ -260,6 +269,14 @@ export class ParallelScheduler {
 
         if (failures.length > 0) {
           const firstFailure = failures[0];
+          const budgetFailure = failures.find((f) => /Budget exhausted/i.test(f.error));
+          if (budgetFailure) {
+            const freshAfter = await this.executionRepo.findOne({ where: { id: executionId }, relations: ["steps"] });
+            if (freshAfter && freshAfter.status !== ExecutionStatus.FAILED) {
+              await this.failForBudgetExhaustion(executionId, budgetFailure.error);
+            }
+            return;
+          }
           logger.error("Wave step(s) failed", { executionId, failures });
 
           // Cancel downstream steps
@@ -438,6 +455,15 @@ export class ParallelScheduler {
     }
 
     if (step.requiresApproval && !step.approvedAt) {
+      const executionForBudget = await this.executionRepo.findOne({ where: { id: executionId }, relations: ["steps"] });
+      if (executionForBudget) {
+        const budgetReason = this.getBudgetExhaustionReason(executionForBudget);
+        if (budgetReason) {
+          await this.failForBudgetExhaustion(executionId, budgetReason);
+          throw new Error(budgetReason);
+        }
+      }
+
       // Suspend the execution for step-level approval
       step.status = StepStatus.AWAITING_APPROVAL;
       const ttlMinutes = 60; // Default 60 minutes for step approval
@@ -447,6 +473,11 @@ export class ParallelScheduler {
 
       const execution = await this.executionRepo.findOne({ where: { id: executionId } });
       if (execution) {
+        const budgetReason = this.getBudgetExhaustionReason(execution);
+        if (budgetReason) {
+          await this.failForBudgetExhaustion(executionId, budgetReason);
+          throw new Error(budgetReason);
+        }
         execution.status = ExecutionStatus.AWAITING_APPROVAL;
         execution.currentStepNumber = stepNumber;
         if (!execution.expiresAt) {
@@ -606,6 +637,7 @@ export class ParallelScheduler {
           });
           if (execution) {
             execution.currentStepNumber = step.stepNumber;
+            this.recordBudgetUsage(execution);
             await this.executionRepo.save(execution);
             this.emitUpdate(RealtimeEventType.AGENT_STEP_COMPLETED, execution, result);
           }
@@ -819,6 +851,104 @@ export class ParallelScheduler {
   // -------------------------------------------------------------------------
   // Helpers
   // -------------------------------------------------------------------------
+
+  private getBudgetExhaustionReason(execution: DurableExecution): string | null {
+    const ctx = (execution.context ?? {}) as Record<string, unknown>;
+    const budget = ctx.budget as
+      | {
+          maxSteps?: number;
+          maxToolCalls?: number;
+          maxElapsedMs?: number;
+          startedAt?: string | number | Date;
+          exhausted?: boolean;
+          reason?: string;
+        }
+      | undefined;
+    if (!budget) return null;
+    if (budget.exhausted) {
+      return typeof budget.reason === "string" && budget.reason
+        ? budget.reason
+        : "Budget exhausted";
+    }
+    const completedSteps = (execution.steps ?? []).filter(
+      (s) => s.status === StepStatus.COMPLETED
+    ).length;
+    const consumed =
+      typeof ctx.budgetConsumedSteps === "number"
+        ? ctx.budgetConsumedSteps
+        : completedSteps;
+    const maxSteps =
+      typeof budget.maxSteps === "number"
+        ? budget.maxSteps
+        : typeof budget.maxToolCalls === "number"
+          ? budget.maxToolCalls
+          : undefined;
+    if (typeof maxSteps === "number" && consumed >= maxSteps) {
+      return `Budget exhausted: step limit reached (${consumed}/${maxSteps})`;
+    }
+    if (typeof budget.maxElapsedMs === "number" && budget.maxElapsedMs >= 0) {
+      const startedAtRaw = budget.startedAt ?? execution.createdAt;
+      const startedAt =
+        startedAtRaw instanceof Date
+          ? startedAtRaw.getTime()
+          : new Date(startedAtRaw as string | number).getTime();
+      if (!Number.isNaN(startedAt)) {
+        const elapsed = Date.now() - startedAt;
+        if (elapsed > budget.maxElapsedMs) {
+          return `Budget exhausted: elapsed time limit reached (${elapsed}ms/${budget.maxElapsedMs}ms)`;
+        }
+      }
+    }
+    return null;
+  }
+
+  private recordBudgetUsage(execution: DurableExecution): void {
+    const ctx = (execution.context ?? {}) as Record<string, unknown>;
+    const budget = ctx.budget as { maxSteps?: number; maxToolCalls?: number } | undefined;
+    if (!budget) return;
+    const current =
+      typeof ctx.budgetConsumedSteps === "number" ? ctx.budgetConsumedSteps : 0;
+    ctx.budgetConsumedSteps = current + 1;
+    execution.context = ctx;
+  }
+
+  private async failForBudgetExhaustion(
+    executionId: string,
+    reason: string
+  ): Promise<void> {
+    const now = new Date();
+    const steps = await this.stepRepo.find({ where: { execution: { id: executionId } } });
+    const stoppable = steps.filter(
+      (s) =>
+        s.status === StepStatus.PENDING ||
+        s.status === StepStatus.AWAITING_APPROVAL
+    );
+    for (const step of stoppable) {
+      step.status = StepStatus.CANCELLED;
+      step.cancelledAt = now;
+      step.error = step.error ?? reason;
+    }
+    if (stoppable.length > 0) {
+      await this.stepRepo.save(stoppable);
+    }
+    const fresh = await this.executionRepo.findOne({ where: { id: executionId } });
+    if (!fresh) return;
+    fresh.status = ExecutionStatus.FAILED;
+    fresh.errorMessage = reason;
+    fresh.context = {
+      ...(fresh.context ?? {}),
+      budgetExhausted: true,
+      budgetExhaustedAt: now.toISOString(),
+      budgetExhaustionReason: reason,
+    };
+    await this.executionRepo.save(fresh);
+    this.emitUpdate(RealtimeEventType.AGENT_EXECUTION_FAILED, fresh);
+    logger.warn("Parallel execution stopped due to budget exhaustion", {
+      executionId,
+      reason,
+      cancelledPendingSteps: stoppable.length,
+    });
+  }
 
   private async checkCancelled(executionId: string): Promise<void> {
     const fresh = await this.executionRepo.findOne({ where: { id: executionId } });

@@ -44,6 +44,49 @@ Detects and surfaces drift between backend records and on-chain state:
 - **Normalized event dispatch**: Central dispatch hook for downstream consumers.
 - Observability integration via `getObservabilityContext`.
 
+## Skipped Ledger Range Completeness Gate (`src/services/stellarIndexer/`)
+
+A skipped ledger range must be detected before downstream balances or transaction
+history are treated as complete.
+
+### Supported Behavior
+
+- `GapQuarantineStore.getUnresolvedGaps(streamId?)` returns every skipped range
+  with status `QUARANTINED`, `REPLAYING`, or `FAILED`, sorted by `fromLedger`.
+  Only `RESOLVED` gaps are considered complete.
+- `ReconciliationGate.checkLedgerCompleteness({ targetLedger?, streamId? })`
+  detects unresolved ranges affecting `<= targetLedger` (or any unresolved range
+  when `targetLedger` is omitted), across all streams unless `streamId` is given.
+- `ReconciliationGate.assertLedgerCompleteness` throws
+  `ReconciliationBlockedByGapError` with the blocking ranges and a reason before
+  downstream consumers return complete data.
+- `ReconciliationGate.checkReconciliationAllowed` now also treats `FAILED`
+  backfill gaps as blocking, so exhausted retries cannot fail open.
+- Wired into `PortfolioService.getPortfolio`,
+  `TransactionHistoryService.getTransactionHistory` (including cached responses),
+  and `ReconciliationService.reconcile` (which returns report status `error`
+  with the blocking reason).
+
+### Failure Cases
+
+- Quarantined, replaying, or failed-backfill gaps block balance, transaction
+  history, and reconciliation completeness until backfilled and `RESOLVED`.
+- An optional `targetLedger` bounds detection to ranges starting at or before
+  that ledger; a gap starting at `targetLedger + 1` does not block.
+- When `streamId` and `targetLedger` are supplied to
+  `checkReconciliationAllowed`, a contiguous cursor behind `targetLedger` still
+  synthesizes an unindexed gap as before.
+
+### Compatibility
+
+- With no unresolved skipped ranges, behavior is unchanged: no extra RPC or DB
+  queries are issued by the guard and existing portfolio/history responses are
+  returned verbatim.
+- `GapQuarantineStore.getActiveGaps` and `hasActiveGaps` keep their existing
+  active-only semantics for replay/backfill scheduling.
+- `ReconciliationScope` gains optional `ledgerStreamId` and `targetLedger`
+  fields; omitting them enables the stream-agnostic guard.
+
 ## Usage
 
 ### Flash loan guard (Soroban contract)
