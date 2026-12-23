@@ -1,5 +1,5 @@
 Problem
-A skipped ledger range should be detected before downstream balances or transaction history are treated as complete.
+Shared contact behavior needs explicit ownership and visibility boundaries between workspaces.
 
 Acceptance criteria
 Define the supported behavior, failure cases, and compatibility requirements for this scope.
