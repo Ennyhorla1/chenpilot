@@ -354,6 +354,19 @@ de-duplicated ids a plan references — the set the resolver is called with.
 (`GraphBuildOptions`), and `SchedulerOptions` gained the optional
 `resolveExternalOwner`. No existing signature, default, or wave schedule changed.
 
+## Budget Exhaustion
+
+Durable execution can carry an optional budget in `execution.context.budget`
+(`maxSteps`/`maxToolCalls`, `maxElapsedMs`, optional `startedAt`). The executor
+checks the budget at safe points before invoking a step side effect (including
+approval-gated steps). When exhausted it:
+
+- stops dispatching further steps (no partially-approved/pending step is left runnable)
+- cancels pending/awaiting-approval steps
+- marks the execution `FAILED` with a budget-exhaustion error and context metadata
+
+This keeps budget overruns fail-closed without fabricating step results.
+
 ## Bounded Recovery for Invalid Planner Responses
 
 When the underlying model returns an invalid, malformed, or unauthorized workflow response during plan creation, `AgentPlanner` provides bounded recovery via a finite retry policy and a deterministic safe terminal fallback:
