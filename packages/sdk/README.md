@@ -92,6 +92,42 @@ const result = await provider.signTransaction({
 console.log("Signature:", result.signature);
 ```
 
+### Reviewing a transaction before authorization
+
+`inspectTransaction()` is a read-only review API for providers that support it.
+It does not connect to a provider, request user authorization, mutate the
+request, or produce a signature. Use the optional provider capability to
+discover support:
+
+```typescript
+const capabilities = provider.getCapabilities();
+
+if (capabilities.supportsTransactionInspection) {
+  const review = await provider.inspectTransaction(request);
+  console.log(review.operations);
+  console.log(review.destinations);
+}
+```
+
+The API supports Bitcoin outputs, Stellar operations, and Starknet invocations.
+Each operation includes a chain-specific `type`, copied `details`, and an
+optional `destination`. The top-level `destinations` array contains all
+operation destinations in order. Returned details are independent copies and
+must not be used as a signing request.
+
+`inspectTransaction()` is optional for compatibility with provider
+implementations created before this API. Use `TypeGuards.isTransactionInspectingProvider`
+when accepting an untyped provider. An omitted
+`supportsTransactionInspection` capability is treated as unknown, while an
+explicit `false` means the operation is unavailable.
+
+Failures use the existing provider error contract:
+
+- `InvalidTransactionError` for missing or malformed transaction data.
+- `UnsupportedChainError` when the provider does not support the chain.
+- `UnsupportedOperationError` when capability explicitly disables inspection.
+- An `AbortError` when the optional signal is already aborted.
+
 ### Using the SDK Builder
 
 ```typescript

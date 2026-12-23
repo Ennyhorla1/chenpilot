@@ -57,6 +57,30 @@ export interface SignatureRequest {
   metadata?: Record<string, unknown>;
 }
 
+/**
+ * A single operation exposed by the read-only transaction inspection API.
+ *
+ * `details` is a copy of the chain-specific operation data. It is not the
+ * transaction that will be signed and must not be used as a signing request.
+ */
+export interface TransactionInspectionOperation {
+  readonly type: string;
+  readonly destination?: string;
+  readonly details: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * Read-only review data for a transaction before authorization.
+ *
+ * The inspection API never requests a signature or mutates the transaction.
+ */
+export interface TransactionInspectionResult {
+  readonly chainId: ChainId;
+  readonly accountAddress: string;
+  readonly operations: readonly TransactionInspectionOperation[];
+  readonly destinations: readonly string[];
+}
+
 export interface SignatureResult {
   signature: string;
   publicKey: string;
@@ -90,6 +114,11 @@ export interface SignatureProviderCapabilities {
   signingModes?: Array<"transaction" | "message" | "batch" | "offline">;
   supportsSubmission?: boolean;
   supportsHealthCheck?: boolean;
+  /**
+   * Whether inspectTransaction() is available. Omitted for providers created
+   * before transaction inspection was added.
+   */
+  supportsTransactionInspection?: boolean;
   metadata?: Record<string, unknown>;
 }
 

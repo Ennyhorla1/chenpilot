@@ -286,6 +286,7 @@ export class MockSignatureProvider extends BaseSignatureProvider {
       requiresUserInteraction: false,
       supportsMessageSigning: true,
       maxConcurrentSignatures: 10,
+      supportsTransactionInspection: true,
       metadata: {
         mockProvider: true,
         testingCapabilities: true,

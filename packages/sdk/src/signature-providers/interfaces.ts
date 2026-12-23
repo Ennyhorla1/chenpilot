@@ -7,7 +7,14 @@ import {
   SignatureProviderConnection,
   SignatureProviderCapabilities,
   SignatureProviderMetadata,
+  TransactionInspectionResult,
 } from "./types";
+import { throwIfAborted } from "../abort";
+import { inspectTransaction } from "./transaction-inspection";
+import {
+  UnsupportedChainError,
+  UnsupportedOperationError,
+} from "./errors";
 
 /**
  * Core SignatureProvider interface that all signing providers must implement.
@@ -29,6 +36,18 @@ export interface SignatureProvider {
 
   // Core signing operations
   signTransaction(request: SignatureRequest, signal?: AbortSignalLike): Promise<SignatureResult>;
+
+  /**
+   * Read-only transaction review before authorization.
+   *
+   * Optional for compatibility with providers implemented before this API.
+   * Providers that expose it must not connect, request user authorization,
+   * mutate the request, or produce a signature.
+   */
+  inspectTransaction?(
+    request: SignatureRequest,
+    signal?: AbortSignalLike
+  ): Promise<TransactionInspectionResult>;
 
   // Optional message signing (for providers that support it)
   signMessage?(
@@ -72,6 +91,31 @@ export abstract class BaseSignatureProvider implements SignatureProvider {
   abstract getAccounts(chainId: ChainId): Promise<SignatureProviderAccount[]>;
   abstract signTransaction(request: SignatureRequest, signal?: AbortSignalLike): Promise<SignatureResult>;
   abstract getCapabilities(): SignatureProviderCapabilities;
+
+  /**
+   * Default read-only inspection for providers that do not need a
+   * provider-specific review implementation.
+   */
+  async inspectTransaction(
+    request: SignatureRequest,
+    signal?: AbortSignalLike
+  ): Promise<TransactionInspectionResult> {
+    throwIfAborted(signal);
+
+    const capabilities = this.getCapabilities();
+    if (capabilities.supportsTransactionInspection === false) {
+      throw new UnsupportedOperationError(
+        "transaction inspection",
+        this.providerId
+      );
+    }
+
+    const result = inspectTransaction(request, this.providerId);
+    if (!capabilities.supportedChains.includes(result.chainId)) {
+      throw new UnsupportedChainError(result.chainId, this.providerId);
+    }
+    return result;
+  }
 
   // Common implementation for connection state
   isConnected(): boolean {
