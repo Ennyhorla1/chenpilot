@@ -1,5 +1,5 @@
 Problem
-Budget exhaustion must stop execution without leaving partially approved steps runnable.
+Execution receipts need enough policy and quote context to explain why an action was approved.
 
 Acceptance criteria
 Define the supported behavior, failure cases, and compatibility requirements for this scope.

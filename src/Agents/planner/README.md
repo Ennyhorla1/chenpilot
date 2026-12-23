@@ -367,6 +367,53 @@ approval-gated steps). When exhausted it:
 
 This keeps budget overruns fail-closed without fabricating step results.
 
+## Execution Receipt Approval Context
+
+`PlanExecutor.executePlan` attaches an optional `approvalContext` to each
+`StepResult` once the step passes the policy gate, so an execution receipt can
+explain why an action was approved or refused.
+
+### Supported Behavior
+
+- **Policy context** (`approvalContext.policy`): `decision` (`"ALLOW"` or
+  `"DENY"`), `reason`, `requiresApproval`, `riskScore`, `riskTier`, `warnings`,
+  and `evaluatedAt`, sourced from `policyEnforcer.enforce` and its
+  `riskAssessment`.
+- **Quote context** (`approvalContext.quote`): present when the step payload
+  contains `approvedDigest`, `deadline`, or a valid `quoteCommitment`. It
+  records `status`, `approvedDigest`, `liveDigest`, `deadline`, and the
+  `commitment` (economic quote fields: assets, amounts, route, fees, slippage,
+  network, deadline).
+- **Quote status values**:
+  - `verified`: `approvedDigest` matches the digest computed from
+    `quoteCommitment` and `deadline` has not elapsed.
+  - `expired`: `deadline` elapsed (`now > deadline`).
+  - `drifted`: `approvedDigest` differs from the digest of `quoteCommitment`.
+  - `unbound`: no comparable commitment payload was supplied; recorded digests
+    or deadlines are still available on the receipt for tool-level validation.
+
+### Failure Cases
+
+- Policy denials, quote expiry, quote drift, and tool failures all return the
+  `approvalContext` captured before dispatch, alongside the step `error`.
+- Expired quotes fail closed with `QuoteExpiredError` before tool dispatch.
+- Drifted quotes (when both `approvedDigest` and a valid `quoteCommitment` are
+  supplied) fail closed with `QuoteDriftError` before tool dispatch; a fresh
+  quote and re-approval are required.
+- Malformed `quoteCommitment` payloads do not throw at receipt construction;
+  they yield `status: "unbound"` and leave tool-level validation intact.
+
+### Compatibility
+
+- `approvalContext` is optional and additive on `StepResult`; existing
+  consumers that only read `status`, `result`, `error`, `duration`, and
+  `timestamp` are unaffected.
+- Dry-run and delegated sub-plan steps do not perform a policy evaluation at
+  the parent step level and therefore omit `approvalContext`. Steps inside the
+  executed sub-plan carry their own receipts.
+- Deadline equality (`now === deadline`) is treated as unexpired; expiry
+  requires `now > deadline`.
+
 ## Bounded Recovery for Invalid Planner Responses
 
 When the underlying model returns an invalid, malformed, or unauthorized workflow response during plan creation, `AgentPlanner` provides bounded recovery via a finite retry policy and a deterministic safe terminal fallback:
