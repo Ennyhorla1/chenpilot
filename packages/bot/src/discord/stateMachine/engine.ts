@@ -7,6 +7,7 @@ import {
   State,
   StateMachine,
   StateMachineInstance,
+  StateMachineInstanceStore,
   StateContext,
   StateHandlerResult,
   Transition,
@@ -16,16 +17,45 @@ import {
   DiscordInteractionInput,
   StateTransitionHistory,
 } from './core.js';
+import { InMemoryInstanceStore } from './instanceStore.js';
 
 export class StateMachineEngine {
   private machines: Map<string, StateMachine<any, any, any>>;
   private instances: Map<string, StateMachineInstance<any>>;
   private timeouts: Map<string, number>;
+  private readonly store: StateMachineInstanceStore;
 
-  constructor() {
+  constructor(store: StateMachineInstanceStore = new InMemoryInstanceStore()) {
     this.machines = new Map();
     this.instances = new Map();
     this.timeouts = new Map();
+    this.store = store;
+  }
+
+  /**
+   * Reload every persisted instance from the store into memory and re-arm
+   * its timeout. Call once after `register()`-ing machines on process
+   * startup to recover workflows (e.g. a pending AWAITING_CONFIRMATION
+   * receipt) that were active when the process last stopped. Instances
+   * whose machine is no longer registered are skipped, not discarded from
+   * the store, since a future deploy may re-register that machine.
+   */
+  async rehydrate(): Promise<void> {
+    const persisted = await this.store.loadAll();
+
+    for (const instance of persisted) {
+      const machine = this.machines.get(instance.machineId);
+      if (!machine) continue;
+
+      this.instances.set(instance.id, instance);
+
+      const stateDef = machine.states[instance.currentState];
+      if (stateDef?.timeout) {
+        const elapsed = Date.now() - instance.updatedAt;
+        const remaining = Math.max(0, stateDef.timeout - elapsed);
+        this.setTimeout(instance.id, remaining);
+      }
+    }
   }
 
   /**
@@ -89,6 +119,7 @@ export class StateMachineEngine {
     };
 
     this.instances.set(instanceId, instance);
+    await this.store.save(instance);
 
     // Set timeout if initial state has one
     if (stateDef.timeout) {
@@ -186,7 +217,9 @@ export class StateMachineEngine {
         };
       }
 
-      // Stay in current state
+      // Stay in current state — persist the updated state (e.g. collected
+      // input) so a restart during a multi-step state can still recover it.
+      await this.store.save(instance);
       return {
         success: true,
         output: result.output as any,
@@ -363,6 +396,10 @@ export class StateMachineEngine {
     if (nextStateDef.timeout) {
       this.setTimeout(instanceId, nextStateDef.timeout);
     }
+
+    // Persist the transitioned instance (e.g. entering AWAITING_CONFIRMATION)
+    // so it can be recovered by rehydrate() after a restart.
+    await this.store.save(instance);
   }
 
   /**
@@ -502,6 +539,10 @@ export class StateMachineEngine {
     }
 
     this.instances.delete(instanceId);
+    // Fire-and-forget: a completed/cancelled instance must stop blocking
+    // other cleanup work on store latency, and cleanup() itself stays sync
+    // to match its existing callers (complete/cancel/unregister).
+    void this.store.delete(instanceId);
   }
 
   /**

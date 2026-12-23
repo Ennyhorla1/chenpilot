@@ -557,12 +557,12 @@ export class DiscordAdapter {
         interaction.user.id
       );
 
-      await this.sendInteractionResponse(
-        interaction,
-        JSON.stringify(result),
-        false,
-        isDeferred
-      );
+      const content = JSON.stringify(result);
+      if (this.roleGate.hasSensitiveResult(commandName)) {
+        await this.deliverSensitiveResult(interaction, content, isDeferred);
+      } else {
+        await this.sendInteractionResponse(interaction, content, false, isDeferred);
+      }
     } catch {
       await this.sendInteractionResponse(
         interaction,
@@ -571,6 +571,47 @@ export class DiscordAdapter {
         isDeferred
       );
     }
+  }
+
+  /**
+   * Deliver a sensitive command result through a private-delivery fallback
+   * chain, for when the current channel is unsuitable for posting it
+   * directly (e.g. the interaction's ephemeral reply can no longer be
+   * acknowledged because its webhook token has expired):
+   *
+   *  1. ephemeral_reply  — the normal path; an ephemeral interaction reply
+   *                        is private to the invoking user in any channel.
+   *  2. direct_message   — if the ephemeral reply itself fails, DM the
+   *                        user directly with the full result.
+   *  3. redacted_notice  — if the DM also fails (e.g. the user has DMs
+   *                        closed), post a notice in the original channel
+   *                        that never includes the sensitive content.
+   */
+  private async deliverSensitiveResult(
+    interaction: ChatInputCommandInteraction,
+    content: string,
+    isDeferred: boolean
+  ): Promise<'ephemeral_reply' | 'direct_message' | 'redacted_notice'> {
+    try {
+      await this.sendInteractionResponse(interaction, content, true, isDeferred);
+      return 'ephemeral_reply';
+    } catch (error) {
+      console.error('[DiscordAdapter] Ephemeral delivery of sensitive result failed:', error);
+    }
+
+    try {
+      await interaction.user.send(content);
+      return 'direct_message';
+    } catch (error) {
+      console.error('[DiscordAdapter] Direct-message delivery of sensitive result failed:', error);
+    }
+
+    if (isSendableChannel(interaction.channel)) {
+      await interaction.channel.send(
+        `<@${interaction.user.id}> Your result couldn't be delivered privately. Please enable direct messages from server members, then try the command again.`
+      );
+    }
+    return 'redacted_notice';
   }
 
   /**

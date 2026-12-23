@@ -123,6 +123,8 @@ interface RoleGate {
   customCheck?: (userId: string, roles: string[]) => Promise<boolean>;
   /** Guild-only commands reject a DM invocation before role evaluation. */
   guildOnly?: boolean;
+  /** Route this command's result through the private-delivery fallback chain. */
+  sensitiveResult?: boolean;
 }
 
 interface RoleCacheEntry {
@@ -158,6 +160,18 @@ operators gating bot-dependent workflows:
 
 The state never reports `ready` before the gateway's `ready` event fires,
 regardless of how long `client.login()` takes.
+
+### Private Delivery Fallback for Sensitive Results
+
+A command's gate can opt into `sensitiveResult: true` when its output (balances,
+transaction details, …) must never be posted publicly. `DiscordAdapter.deliverSensitiveResult`
+tries, in order, until one succeeds:
+
+1. **`ephemeral_reply`** — an ephemeral interaction reply; private in any channel type, the normal path.
+2. **`direct_message`** — if the ephemeral reply itself fails (e.g. the interaction's webhook token
+   expired because a background job finished after the ~15-minute response window), DM the user directly.
+3. **`redacted_notice`** — if the DM also fails (the user has DMs closed), post a notice in the
+   original channel that never includes the sensitive content, asking the user to enable DMs and retry.
 
 ## Command Module
 
@@ -413,6 +427,30 @@ class RoleCache {
 ### Moderation Audit Persistence
 
 The Discord adapter uses a bounded in-memory audit sink by default. Set `moderationAuditFilePath` to append non-allow moderation records as JSONL across restarts, or provide `moderationAuditSink` to use another sink (it takes precedence over the file path). Audit sink errors are swallowed by the policy engine and do not change enforcement decisions. JSONL files are append-only and are not automatically pruned or rotated; operators must set access controls and apply their own archival and retention policy.
+
+### Workflow Confirmation Persistence Across Restarts
+
+`StateMachineEngine` (`packages/bot/src/discord/stateMachine/engine.ts`) keeps instances in memory
+by default via `InMemoryInstanceStore` — nothing survives a restart, matching the engine's original
+behavior. Pass a durable `StateMachineInstanceStore` to the constructor to change that:
+
+```typescript
+interface StateMachineInstanceStore {
+  save(instance: StateMachineInstance): Promise<void>;
+  load(instanceId: string): Promise<StateMachineInstance | undefined>;
+  loadAll(): Promise<StateMachineInstance[]>;
+  delete(instanceId: string): Promise<void>;
+}
+```
+
+`packages/bot/src/discord/stateMachine/instanceStore.ts` also ships `JsonFileInstanceStore`, which
+persists each instance as one JSON file. The engine saves on `start()` and on every transition
+(including entering `AWAITING_CONFIRMATION`), and deletes on completion or cancellation. On process
+startup, call `engine.rehydrate()` after registering machines: it reloads every persisted instance
+whose machine is registered, restores it into memory, and re-arms its timeout (adjusted for time
+already elapsed) — so a high-risk workflow left `awaiting_confirmation` recovers its exact pending
+confirmation instead of silently losing it. An instance whose machine isn't registered on the
+rehydrating engine is left in the store untouched, not discarded, in case a later deploy registers it.
 
 ## Scam Detection Module
 

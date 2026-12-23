@@ -1,0 +1,13 @@
+[
+  { "name": "area:bot", "color": "1d76db", "description": "Discord/Telegram bot package (packages/bot)" },
+  { "name": "area:sdk", "color": "1d76db", "description": "Core SDK package (packages/sdk)" },
+  { "name": "area:contracts", "color": "1d76db", "description": "Soroban smart contracts" },
+  { "name": "area:docs", "color": "1d76db", "description": "Documentation, guides, and generated docs" },
+  { "name": "area:ci", "color": "1d76db", "description": "CI/CD workflows, release automation, repo checks" },
+
+  { "name": "risk:low", "color": "0e8a16", "description": "Low risk: isolated change, easily reverted, well covered by tests" },
+  { "name": "risk:medium", "color": "fbca04", "description": "Medium risk: touches shared code paths or has partial test coverage" },
+  { "name": "risk:high", "color": "d93f0b", "description": "High risk: touches money movement, signing, or security-sensitive code" },
+
+  { "name": "release-blocker", "color": "b60205", "description": "Must be resolved before the next release ships" }
+]
