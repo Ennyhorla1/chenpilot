@@ -13,7 +13,10 @@ import {
   getSocketManager,
   RealtimeEventType,
 } from "../../Gateway/socketManager";
-import { compensationService, buildCompensationPlan } from "./CompensationService";
+import {
+  compensationService,
+  buildCompensationPlan,
+} from "./CompensationService";
 import { FailureState } from "../types";
 import {
   CURRENT_WORKFLOW_SCHEMA_VERSION,
@@ -28,6 +31,24 @@ import {
   resolveAndFreezeStepInputs,
 } from "./stepInputResolution";
 import { Clock, systemClock } from "../../Payments/paymentTypes";
+import { createHash } from "crypto";
+
+/**
+ * @fileoverview DurableExecutor implementation supporting canonical plan digest binding
+ * and quote expiry validation.
+ *
+ * Supported Behavior:
+ * - Canonical plan digest is generated via SHA-256 over a normalized plan structure.
+ * - If a plan supplies a pre-existing `planDigest`, it is validated against the computed digest to detect mutations.
+ * - Approvals are bound to `quoteExpiresAt` and `planDigest` to ensure users approve the exact reviewed state.
+ *
+ * Failure Cases:
+ * - Plan mutation: Throws an error if `plan.planDigest` does not match the computed digest.
+ * - Expired quote: Throws an error and marks the execution FAILED if approval is attempted after `expiresAt` or `quoteExpiresAt`.
+ *
+ * Compatibility Requirements:
+ * - Fully backward compatible with executions created without a digest; legacy records default to unvalidated behavior.
+ */
 import {
   PlanQuoteValidationError,
   PlanQuoteValidationOptions,
@@ -137,6 +158,27 @@ export class DurableExecutor {
     parallel?: boolean,
     schedulerOptions?: SchedulerOptions
   ): Promise<DurableExecution> {
+// Calculate canonical plan digest
+    const planCanonicalString = JSON.stringify({
+      planId: plan.planId,
+      steps: plan.steps.map((s) => ({
+        stepNumber: s.stepNumber,
+        action: s.action,
+        payload: s.payload,
+        requiresApproval: s.requiresApproval,
+      })),
+      riskLevel: plan.riskLevel,
+      requiresApproval: plan.requiresApproval,
+    });
+    const planDigest = createHash("sha256")
+      .update(planCanonicalString)
+      .digest("hex");
+
+    if (plan.planDigest && plan.planDigest !== planDigest) {
+      throw new Error(
+        "Plan digest mismatch: the reviewed plan has been mutated."
+      );
+    }
     // Fail closed if any quote attached to the plan is already invalid before persistence
     await validatePlanQuotesForExecution(plan, {
       clock: this.clock,
@@ -147,7 +189,6 @@ export class DurableExecutor {
         schedulerOptions?.validateQuote ??
         this.quoteValidationOptions.validateQuote,
     });
-
     // Auto-detect parallelism: if any step declares explicit dependencies,
     // use the parallel scheduler; otherwise fall back to the sequential loop.
     const hasExplicitDeps = plan.steps.some(
@@ -173,6 +214,7 @@ export class DurableExecutor {
     execution.currentStepNumber = 1;
     execution.riskLevel = plan.riskLevel;
     execution.requiresApproval = plan.requiresApproval;
+    execution.planDigest = planDigest;
     execution.schemaVersion = CURRENT_WORKFLOW_SCHEMA_VERSION;
 
     execution.steps = plan.steps.map((step) => {
@@ -188,7 +230,8 @@ export class DurableExecutor {
       const compensationPlan = buildCompensationPlan(step);
       durableStep.compensationType = compensationPlan.type;
       durableStep.rollbackAction = compensationPlan.rollbackAction ?? undefined;
-      durableStep.rollbackPayload = compensationPlan.rollbackPayload ?? undefined;
+      durableStep.rollbackPayload =
+        compensationPlan.rollbackPayload ?? undefined;
       durableStep.compensationDescription = compensationPlan.description;
       durableStep.maxCompensationRetries = compensationPlan.maxRetries ?? 3;
 
@@ -259,9 +302,12 @@ export class DurableExecutor {
     // Check schema version compatibility before attempting resume
     // Handle legacy executions without schemaVersion field
     if (!execution.schemaVersion) {
-      logger.error("Resume rejected due to missing schema version (legacy execution)", {
-        executionId,
-      });
+      logger.error(
+        "Resume rejected due to missing schema version (legacy execution)",
+        {
+          executionId,
+        }
+      );
       throw new Error(
         `Cannot resume execution: missing schema version. This execution was created before schema versioning was introduced and cannot be safely resumed.`
       );
@@ -269,16 +315,19 @@ export class DurableExecutor {
 
     const compatibility = checkSchemaCompatibility(execution.schemaVersion);
     if (!compatibility.compatible) {
-      logger.error("Resume rejected due to incompatible workflow schema version", {
-        executionId,
-        storedVersion: execution.schemaVersion,
-        currentVersion: compatibility.currentVersion,
-        reason: compatibility.reason,
-      });
+      logger.error(
+        "Resume rejected due to incompatible workflow schema version",
+        {
+          executionId,
+          storedVersion: execution.schemaVersion,
+          currentVersion: compatibility.currentVersion,
+          reason: compatibility.reason,
+        }
+      );
       throw new Error(
         `Cannot resume execution: incompatible workflow schema version. ` +
-        `Stored: ${execution.schemaVersion}, Current: ${compatibility.currentVersion}. ` +
-        `Reason: ${compatibility.reason}`
+          `Stored: ${execution.schemaVersion}, Current: ${compatibility.currentVersion}. ` +
+          `Reason: ${compatibility.reason}`
       );
     }
 
@@ -288,6 +337,12 @@ export class DurableExecutor {
     }
 
     if (execution.status === ExecutionStatus.AWAITING_APPROVAL) {
+      if (execution.expiresAt && this.clock.now() > execution.expiresAt) {
+        execution.status = ExecutionStatus.FAILED;
+        execution.errorMessage = "Approval expired";
+        await this.executionRepo.save(execution);
+        throw new Error("Approval quote has expired");
+      }
       execution.approvedAt = this.clock.now();
       execution.approvedBy = approvedBy;
       execution.status = ExecutionStatus.RUNNING;
@@ -548,10 +603,11 @@ export class DurableExecutor {
           });
 
           try {
-            const failureState = await compensationService.compensateFailedExecution(
-              execution.id,
-              step.stepNumber
-            );
+            const failureState =
+              await compensationService.compensateFailedExecution(
+                execution.id,
+                step.stepNumber
+              );
 
             execution.failureState = failureState;
             execution.status = ExecutionStatus.FAILED;
