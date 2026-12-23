@@ -44,6 +44,33 @@ export class CapabilityPolicyEvaluator {
         toolName,
         riskTier: "high",
         error: {
+          code: "CAPABILITY_UNAVAILABLE",
+          message: `Tool '${toolName}' capability is not available or registered.`,
+          remediation: "Verify that the required capability tool is registered and loaded in the system.",
+        },
+      };
+
+      this.auditLogger.log({
+        toolName,
+        userId: context.userId,
+        sessionId: context.sessionId,
+        action: "denied",
+        reason: result.error.message,
+        riskTier: result.riskTier,
+        requiredApprovals: 0,
+        providedApprovals: context.approvalsProvided || 0,
+        network: "unknown",
+      });
+
+      return result;
+    }
+
+    if (false) {
+      const result: EvaluationResult = {
+        allowed: false,
+        toolName,
+        riskTier: "high",
+        error: {
           code: "TOOL_NOT_FOUND",
           message: `Tool '${toolName}' is not registered in the capability registry.`,
           remediation: "Verify the tool name or request tool registration from an administrator.",

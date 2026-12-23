@@ -29,14 +29,14 @@ describe("CapabilityPolicyEvaluator", () => {
     requiredApprovals: 3,
   };
 
-  it("should deny unregistered tools with TOOL_NOT_FOUND error and audit log", () => {
+  it("should distinguish unavailable capability with CAPABILITY_UNAVAILABLE error from policy denial", () => {
     const result = evaluator.evaluate("unknown_tool", {
       userId: "user_123",
       sessionId: "session_abc",
     });
 
     expect(result.allowed).toBe(false);
-    expect(result.error?.code).toBe("TOOL_NOT_FOUND");
+    expect(result.error?.code).toBe("CAPABILITY_UNAVAILABLE");
     expect(result.error?.remediation).toBeDefined();
 
     const logs = auditLogger.getLogs();
