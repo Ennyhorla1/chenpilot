@@ -279,6 +279,7 @@ router.get(
           profile: true,
           contacts: exportData.contacts.length > 0,
           conversationHistory: exportData.conversationHistory.totalEntries > 0,
+          transactionHistory: exportData.transactionHistory.length > 0,
           sessions: exportData.sessions.length > 0,
         },
       };

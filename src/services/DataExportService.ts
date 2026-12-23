@@ -3,6 +3,7 @@ import { Repository } from "typeorm";
 import { User } from "../Auth/user.entity";
 import { Contact } from "../Contacts/contact.entity";
 import { RefreshToken } from "../Auth/refreshToken.entity";
+import { TransactionLifecycle } from "../transactions/TransactionLifecycle.entity";
 import AppDataSource from "../config/Datasource";
 import { memoryStore } from "../Agents/memory/memory";
 import logger from "../config/logger";
@@ -48,6 +49,23 @@ export class ExportOwnershipError extends Error {
   }
 }
 
+export interface ExportedTransactionHistory {
+  id: string;
+  correlationId: string | null;
+  transactionHash?: string;
+  userId: string;
+  operationType: TransactionLifecycle["operationType"];
+  state: TransactionLifecycle["state"];
+  createdAt: string;
+  updatedAt: string;
+  finalityStatus: TransactionLifecycle["finalityStatus"];
+  ledgerSequence: string | null;
+  confirmationDepth: number;
+  lastTransitionReason: string | null;
+  payload?: Record<string, unknown> | null;
+  metadata?: Record<string, unknown> | null;
+}
+
 export interface UserProfileExport {
   exportMetadata: {
     exportDate: string;
@@ -85,6 +103,7 @@ export interface UserProfileExport {
     totalEntries: number;
     entries: string[];
   };
+  transactionHistory: ExportedTransactionHistory[];
   sessions: Array<{
     id: string;
     createdAt: string;
@@ -96,6 +115,7 @@ export interface UserProfileExport {
     totalContacts: number;
     totalSessions: number;
     totalConversationEntries: number;
+    totalTransactionHistory: number;
     accountAge: string;
   };
 }
@@ -113,6 +133,10 @@ export class DataExportService {
 
   private get refreshTokenRepository(): Repository<RefreshToken> {
     return AppDataSource.getRepository(RefreshToken);
+  }
+
+  private get transactionLifecycleRepository(): Repository<TransactionLifecycle> {
+    return AppDataSource.getRepository(TransactionLifecycle);
   }
 
   async exportUserData(
@@ -158,6 +182,7 @@ export class DataExportService {
 
       const contacts = await this.getContactsByUserId(userId);
       const conversationHistory = this.getConversationHistory(userId, now);
+      const transactionHistory = await this.getTransactionHistory(userId);
       const sessions = await this.getUserSessions(userId);
 
       const accountAge = this.calculateAccountAge(user.createdAt, now);
@@ -193,6 +218,9 @@ export class DataExportService {
           totalEntries: conversationHistory.length,
           entries: conversationHistory,
         },
+        transactionHistory: transactionHistory.map((record) =>
+          this.mapTransactionHistory(record)
+        ),
         sessions: sessions.map((session) => ({
           id: session.id,
           createdAt: session.createdAt.toISOString(),
@@ -204,6 +232,7 @@ export class DataExportService {
           totalContacts: contacts.length,
           totalSessions: sessions.length,
           totalConversationEntries: conversationHistory.length,
+          totalTransactionHistory: transactionHistory.length,
           accountAge,
         },
       };
@@ -226,11 +255,13 @@ export class DataExportService {
             profile: true,
             contacts: contacts.length > 0,
             conversationHistory: conversationHistory.length > 0,
+            transactionHistory: transactionHistory.length > 0,
             sessions: sessions.length > 0,
           },
           counts: {
             contacts: contacts.length,
             conversationEntries: conversationHistory.length,
+            transactionHistory: transactionHistory.length,
             sessions: sessions.length,
           },
         },
@@ -261,6 +292,104 @@ export class DataExportService {
       where: { userId },
       order: { createdAt: "DESC", id: "DESC" },
     });
+  }
+
+  private async getTransactionHistory(
+    userId: string
+  ): Promise<TransactionLifecycle[]> {
+    return this.transactionLifecycleRepository.find({
+      where: { userId },
+      order: { createdAt: "DESC", id: "DESC" },
+    });
+  }
+
+  private mapTransactionHistory(
+    record: TransactionLifecycle
+  ): ExportedTransactionHistory {
+    const payload = this.preserveCanonicalAmounts(record.payload);
+    const metadata = this.preserveCanonicalAmounts(record.metadata);
+
+    return {
+      id: record.id,
+      correlationId: record.correlationId ?? null,
+      transactionHash: this.extractTransactionHash(record, payload, metadata),
+      userId: record.userId,
+      operationType: record.operationType,
+      state: record.state,
+      createdAt: this.toExportTimestamp(record.createdAt),
+      updatedAt: this.toExportTimestamp(record.updatedAt),
+      finalityStatus: record.finalityStatus,
+      ledgerSequence:
+        record.ledgerSequence == null ? null : String(record.ledgerSequence),
+      confirmationDepth: record.confirmationDepth ?? 0,
+      lastTransitionReason: record.lastTransitionReason ?? null,
+      payload,
+      metadata,
+    };
+  }
+
+  private preserveCanonicalAmounts<T>(value: T): T {
+    if (Array.isArray(value)) {
+      return value.map((item) => this.preserveCanonicalAmounts(item)) as T;
+    }
+
+    if (!value || typeof value !== "object") {
+      return value;
+    }
+
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([key, entry]) => {
+        if (!this.isCanonicalAmountField(key)) {
+          return [key, this.preserveCanonicalAmounts(entry)];
+        }
+
+        const canonical = this.canonicalizeAmountValue(entry);
+        return [
+          key,
+          canonical === entry
+            ? this.preserveCanonicalAmounts(entry)
+            : canonical,
+        ];
+      })
+    ) as T;
+  }
+
+  private isCanonicalAmountField(key: string): boolean {
+    const normalized = key.toLowerCase();
+    return normalized.includes("amount") || normalized === "estimatedoutput";
+  }
+
+  private canonicalizeAmountValue(value: unknown): unknown {
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return value.toFixed(7);
+    }
+    return value;
+  }
+
+  private extractTransactionHash(
+    record: TransactionLifecycle,
+    payload: Record<string, unknown> | null | undefined,
+    metadata: Record<string, unknown> | null | undefined
+  ): string | undefined {
+    const candidates = [metadata?.txHash, payload?.txHash];
+    for (const candidate of candidates) {
+      if (typeof candidate === "string" && candidate.trim().length > 0) {
+        return candidate;
+      }
+    }
+
+    const correlationId = record.correlationId?.trim();
+    if (correlationId && /^[0-9a-f]{64}$/i.test(correlationId)) {
+      return correlationId;
+    }
+
+    return undefined;
+  }
+
+  private toExportTimestamp(value: Date | string): string {
+    return value instanceof Date
+      ? value.toISOString()
+      : new Date(value).toISOString();
   }
 
   private calculateAccountAge(createdAt: Date, now: Date): string {

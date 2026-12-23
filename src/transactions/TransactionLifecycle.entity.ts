@@ -46,16 +46,6 @@ export type LifecycleState =
   | "failed"       // Unrecoverable error (terminal ✗)
   | "cancelled";   // Explicitly cancelled by user (terminal ✗)
 
-// ── Finality status tracking for reorg-aware confirmation ────────────────────
-export type FinalityStatus =
-  | "PENDING"        // Transaction not yet observed in ledger
-  | "CONFIRMING"     // Observed in ledger, accumulating confirmation depth
-  | "FINAL"          // Confirmed with sufficient depth, side effects triggered (terminal ✓)
-  | "ORPHANED"       // Detected on orphaned fork, rolled back (terminal ✗)
-  | "RECONCILING"    // After orphan, querying reconciliation provider
-  | "CONFLICTED"     // Providers return conflicting results (terminal ✗)
-  | "STALE"          // Primary provider stopped advancing ledger (terminal ✗)
-
 // Allowed transitions per operation type.
 // Key = current state, value = set of reachable next states.
 export const VALID_TRANSITIONS: Record<LifecycleState, Set<LifecycleState>> = {
