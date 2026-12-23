@@ -17,6 +17,19 @@ export interface ReconciliationCheckResult {
   reason?: string;
 }
 
+export interface LedgerCompletenessCheckOptions {
+  targetLedger?: number;
+  streamId?: string;
+}
+
+export interface LedgerCompletenessCheckResult {
+  allowed: boolean;
+  targetLedger?: number;
+  streamId?: string;
+  blockingGaps: QuarantinedGap[];
+  reason?: string;
+}
+
 /**
  * Reconciliation Gate (Issue #750 - Acceptance Criterion 2).
  * Ensures that dependent reconciliation processes are strictly BLOCKED
@@ -44,9 +57,8 @@ export class ReconciliationGate {
     const cursor = await this.cursorStore.get(streamId);
     const lastContiguous = cursor ? cursor.lastContiguousLedger : 0;
 
-    // 1. Check for active quarantined gaps
-    const activeGaps = await this.quarantineStore.getActiveGaps(streamId);
-    const blockingGaps = activeGaps.filter((g) => g.fromLedger <= targetLedger);
+    const unresolvedGaps = await this.quarantineStore.getUnresolvedGaps(streamId);
+    const blockingGaps = unresolvedGaps.filter((g) => g.fromLedger <= targetLedger);
 
     if (blockingGaps.length > 0) {
       const summary = blockingGaps
@@ -110,6 +122,53 @@ export class ReconciliationGate {
       throw new ReconciliationBlockedByGapError(
         streamId,
         targetLedger,
+        check.blockingGaps,
+        check.reason
+      );
+    }
+  }
+
+  async checkLedgerCompleteness(
+    options: LedgerCompletenessCheckOptions = {}
+  ): Promise<LedgerCompletenessCheckResult> {
+    const { targetLedger, streamId } = options;
+    const unresolved = await this.quarantineStore.getUnresolvedGaps(streamId);
+    const blockingGaps = unresolved
+      .filter((g) => targetLedger === undefined || g.fromLedger <= targetLedger)
+      .sort((a, b) => a.fromLedger - b.fromLedger);
+
+    if (blockingGaps.length === 0) {
+      return { allowed: true, targetLedger, streamId, blockingGaps: [] };
+    }
+
+    const summary = blockingGaps
+      .map((g) => `[${g.fromLedger}-${g.toLedger}]`)
+      .join(", ");
+    const scope = streamId ? `stream '${streamId}'` : "indexed ledgers";
+    return {
+      allowed: false,
+      targetLedger:
+        targetLedger ?? Math.max(...blockingGaps.map((g) => g.toLedger)),
+      streamId,
+      blockingGaps,
+      reason: `Skipped ledger range detected on ${scope}: ${summary}; balances and transaction history cannot be treated as complete until the range is backfilled`,
+    };
+  }
+
+  async assertLedgerCompleteness(
+    options: LedgerCompletenessCheckOptions = {}
+  ): Promise<void> {
+    const check = await this.checkLedgerCompleteness(options);
+    if (!check.allowed) {
+      logWarn("[ReconciliationGate] Downstream completeness blocked by skipped ledger range", {
+        streamId: check.streamId ?? "*",
+        targetLedger: check.targetLedger,
+        blockingCount: check.blockingGaps.length,
+        reason: check.reason,
+      });
+      throw new ReconciliationBlockedByGapError(
+        check.streamId ?? "*",
+        check.targetLedger ?? 0,
         check.blockingGaps,
         check.reason
       );

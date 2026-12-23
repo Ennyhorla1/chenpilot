@@ -59,6 +59,18 @@ export class GapQuarantineStore {
     );
   }
 
+  async getUnresolvedGaps(streamId?: string): Promise<QuarantinedGap[]> {
+    return Array.from(this.gaps.values())
+      .filter(
+        (g) =>
+          (streamId === undefined || g.streamId === streamId) &&
+          (g.status === "QUARANTINED" ||
+            g.status === "REPLAYING" ||
+            g.status === "FAILED")
+      )
+      .sort((a, b) => a.fromLedger - b.fromLedger);
+  }
+
   /**
    * Checks whether there are active gaps affecting ledgers up to targetLedger.
    */

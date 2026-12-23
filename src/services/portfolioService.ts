@@ -31,6 +31,7 @@ import {
   displayAssetQuantity,
   type RoundingPolicy,
 } from "../Portfolio/roundingPolicy";
+import { reconciliationGate } from "./stellarIndexer/reconciliationGate";
 
 /**
  * Display-ready strings for a portfolio (#1100). Numeric fields above stay
@@ -297,6 +298,8 @@ export class PortfolioService {
         `Unsupported currency "${currency}". Supported: ${SUPPORTED_CURRENCIES.join(", ")}`
       );
     }
+
+    await reconciliationGate.assertLedgerCompleteness();
 
     // Fetch account from Horizon
     let account: StellarSdk.Horizon.AccountResponse;
